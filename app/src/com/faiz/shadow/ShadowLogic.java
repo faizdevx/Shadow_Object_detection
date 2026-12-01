@@ -92,6 +92,39 @@ public final class ShadowLogic {
         return false;
     }
 
+    /**
+     * Why shadows can't be trusted in this frame, or null when they can. gray: N*N grey levels; sunElevation in
+     * degrees, NaN when unknown. Night has no sun; cloud and deep shade make shadows barely darker than the ground
+     * beside them; wet or shiny ground throws glare that looks like light and dark patches.
+     * shortcut: thresholds set by hand on a few frames; tune them on real recordings.
+     */
+    public static String quiet(float[] prob, int[] gray, double sunElevation) {
+        int nn = N * N;
+        long sum = 0; for (int g : gray) sum += g;
+        if (sum / nn < 35) return "Too dark";
+        // sun down and a dim scene: streetlights or dusk. A bright scene after sunset has its own lamp (the desk test)
+        if (sunElevation < Geo.MIN_SUN && sum / nn < 90) return "No direct sun";
+        int glare = 0;
+        for (int i = nn / 2; i < nn; i++) if (gray[i] >= 245) glare++;  // ground is in the lower half
+        if (glare > .05 * nn / 2) return "Glare on the ground";
+        double in = 0, out = 0; int ni = 0, no = 0;
+        for (int i = 0; i < nn; i++) {
+            if (prob[i] > .7f && prob[nn + i] > .4f) { in += gray[i]; ni++; }
+            else if (prob[i] < .2f && nearShadow(prob, i % N, i / N)) { out += gray[i]; no++; }
+        }
+        if (ni >= MIN_AREA && no > 0 && in / ni > .8 * out / no) return "Light too soft for clear shadows";
+        return null;
+    }
+
+    static boolean nearShadow(float[] prob, int x, int y) {
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dx = -2; dx <= 2; dx++) {
+                int xx = x + dx, yy = y + dy;
+                if (xx >= 0 && yy >= 0 && xx < N && yy < N && prob[yy * N + xx] > .7f && prob[N * N + yy * N + xx] > .4f) return true;
+            }
+        return false;
+    }
+
     /** Live alert needs a hidden mover in 3 of the last 5 frames, so one noisy frame does not fire it. */
     public static final class Debounce {
         private int bits;

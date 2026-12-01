@@ -1,5 +1,6 @@
 import com.faiz.shadow.Geo;
 import com.faiz.shadow.ShadowLogic;
+import com.faiz.shadow.Tracker;
 import java.util.List;
 
 /** Synthetic checks for ShadowLogic. Run by build.ps1 before packaging. */
@@ -50,6 +51,8 @@ public class LogicTest {
         ShadowLogic.Debounce d = new ShadowLogic.Debounce();
         check(!d.push(true) && !d.push(false) && d.push(true) == false && d.push(true), "debounce 3 of 5");
         geometry();
+        quiet();
+        tracking();
         System.out.println("logic tests passed");
     }
 
@@ -87,5 +90,42 @@ public class LogicTest {
         check(Math.abs(Geo.headingFromRotation(r) - 90) < .01, "heading east");
         double[] up = Geo.upFromRotation(r);
         check(Math.abs(up[1] + 1) < .01 && Math.abs(up[2]) < .01, "upright phone: up is image-up");
+    }
+
+    /** Hand-made frames for each reason to stay quiet, and one good frame that must not be silenced. */
+    static void quiet() {
+        float[] p = maps(20, 30, 10, 20, false, false);
+        int[] hard = new int[N * N], soft = new int[N * N], dark = new int[N * N], glare = new int[N * N];
+        for (int i = 0; i < N * N; i++) { boolean sh = p[i] > .5f; hard[i] = sh ? 60 : 200; soft[i] = sh ? 185 : 200; dark[i] = 20; glare[i] = 150; }
+        for (int i = N * N / 2; i < N * N / 2 + 400; i++) glare[i] = 255;
+        check(ShadowLogic.quiet(p, hard, 40) == null, "hard shadow in sun is fine");
+        check(ShadowLogic.quiet(p, hard, Double.NaN) == null, "unknown sun is not a reason to stay quiet");
+        int[] dusk = new int[N * N];
+        for (int i = 0; i < N * N; i++) dusk[i] = p[i] > .5f ? 40 : 80;
+        check("No direct sun".equals(ShadowLogic.quiet(p, dusk, 3)), "sun below 8 degrees, dim scene");
+        check(ShadowLogic.quiet(p, hard, 3) == null, "after sunset but brightly lit: a lamp, keep working");
+        check("Too dark".equals(ShadowLogic.quiet(p, dark, Double.NaN)), "night frame");
+        check("Glare on the ground".equals(ShadowLogic.quiet(p, glare, 40)), "glare");
+        check("Light too soft for clear shadows".equals(ShadowLogic.quiet(p, soft, 40)), "cloudy: shadow barely darker");
+    }
+
+    /** A hidden walker 10 m ahead crossing from the right at 1 m/s, seen at 10 Hz with 10 cm of jitter. */
+    static void tracking() {
+        Tracker tr = new Tracker(); java.util.Random rnd = new java.util.Random(1);
+        java.util.List<Tracker.Track> ts = null;
+        for (int f = 0; f < 20; f++) {
+            double x = 6 - f * .1;  // starts 6 m to the right
+            ts = tr.update(f * 100L, new double[]{x + rnd.nextGaussian() * .1, -8 + rnd.nextGaussian() * .1},
+                    new double[]{10 + rnd.nextGaussian() * .1, 4}, new boolean[]{true, false});
+        }
+        Tracker.Track walker = ts.stream().filter(t -> t.hidden).findFirst().get(), still = ts.stream().filter(t -> !t.hidden).findFirst().get();
+        check(ts.size() == 2 && walker.confirmed(), "two tracks, kept apart");
+        check(Math.abs(walker.vx + 1) < .25 && Math.abs(walker.vy) < .25, "walker velocity " + walker.vx + " " + walker.vy);
+        double t = Tracker.crossTime(walker, 0, 0, 0, 1);  // observer at origin facing +y, 1 m either side
+        check(Math.abs(t - (4.1 - 1) / 1.0) < .6, "crosses the path in about 3 s, got " + t);
+        check(Double.isNaN(Tracker.crossTime(still, 0, 0, 0, 1)), "a still shadow never crosses");
+        check(Double.isNaN(Tracker.crossTime(walker, 0, 0, Math.PI, 1)), "facing away: it crosses behind");
+        ts = tr.update(3200, new double[0], new double[0], new boolean[0]);
+        check(ts.isEmpty(), "tracks forgotten after 1.2 s unseen");
     }
 }

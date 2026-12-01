@@ -14,6 +14,7 @@ public final class Geo {
         public float[] x, y;           // ground points of the shadow
         public double footX, footY;    // sun-side end of the shadow (the caster stands here or beyond); NaN without sun
         public double distance;        // metres to the foot, or to the nearest shadow point without sun
+        public double cx, cy;          // centre of the shadow: what the tracker follows when there is no foot
         public double height = Double.NaN;  // caster height; NaN without sun
         public boolean clipped;        // shadow leaves the frame, so height is only a lower bound
     }
@@ -75,6 +76,7 @@ public final class Geo {
         if (count < 3) return null;
         Spot s = new Spot();
         s.x = java.util.Arrays.copyOf(xs, count); s.y = java.util.Arrays.copyOf(ys, count); s.clipped = clipped;
+        for (int i = 0; i < count; i++) { s.cx += xs[i] / count; s.cy += ys[i] / count; }
         s.footX = s.footY = Double.NaN;
         if (Double.isNaN(shadowDir) || !(sunElevation >= MIN_SUN)) {
             s.distance = MAX_RANGE;

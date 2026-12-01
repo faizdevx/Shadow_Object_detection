@@ -8,3 +8,5 @@ train/*.pt
 __pycache__/
 train/*.log
 build/
+bench/out/
+bench/*.log

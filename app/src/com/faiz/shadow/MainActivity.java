@@ -5,7 +5,10 @@ import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtSession;
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.widget.EditText;
 import android.content.pm.PackageManager;
 import android.hardware.GeomagneticField;
 import android.hardware.Sensor;
@@ -31,6 +34,9 @@ import android.view.ViewGroup;
 import android.widget.*;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.nio.FloatBuffer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -47,17 +53,22 @@ public class MainActivity extends Activity implements SensorEventListener {
             BLUE = 0xFF7AA2FF, CORAL = 0xFFFF6B5A, OK = 0xFF5AD19A;
 
     final ExecutorService worker = Executors.newSingleThreadExecutor();
-    OrtEnvironment env; OrtSession session, casterModel;
+    OrtEnvironment env; volatile OrtSession session; OrtSession casterModel, shadowFp32, shadowInt8;
     FrameLayout livePage; ScrollView photoPage; TextureView preview; ImageView overlay, photo;
     TextView status, verdict, tabLive, tabPhoto; LinearLayout results;
     CameraDevice camera; boolean live = true, running; int[] prevGray;
     final ShadowLogic.Debounce debounce = new ShadowLogic.Debounce();
 
+    static final double PATH_HALF_WIDTH = 1.0;  // metres either side of straight ahead: a car's half width
     static final double[] HEIGHTS = {0.3, 0.5, 1.0, 1.4, 1.8, 2.5};  // camera above the ground, tap the live map to change
     GroundMap liveMap; int heightIndex = 3; boolean askedPermissions;
     double liveFx = 1.0, liveFy = 0.75;  // focal length / preview width and height, replaced by the camera's own
     volatile float[] rotation; volatile Location location;
     long photoTime; double photoLat, photoLon, photoHeading, photoF35;  // from the picked photo's EXIF
+    final Tracker tracker = new Tracker();
+    String photoQuiet;
+    double msPerFrame;  // smoothed inference time, shown on the map so the phone can be timed
+    DatagramSocket socket; InetAddress streamHost; int streamPort;  // optional JSON stream, off unless set
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -67,7 +78,9 @@ public class MainActivity extends Activity implements SensorEventListener {
             try {
                 env = OrtEnvironment.getEnvironment();
                 casterModel = env.createSession(asset("caster.onnx"), new OrtSession.SessionOptions());
-                session = env.createSession(asset("shadow.onnx"), new OrtSession.SessionOptions()); // set last: it gates inference
+                shadowFp32 = env.createSession(asset("shadow.onnx"), new OrtSession.SessionOptions());
+                shadowInt8 = env.createSession(asset("shadow_int8.onnx"), new OrtSession.SessionOptions());
+                session = shadowFp32;  // set last: it gates inference
             } catch (Exception e) { runOnUiThread(() -> pill("Model failed to load: " + e.getMessage(), CORAL)); }
         });
     }
@@ -84,6 +97,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         stage.setClipToOutline(true); stage.setBackground(round(BG, dp(20)));
         liveMap = new GroundMap(this);
         liveMap.setOnClickListener(v -> heightIndex = (heightIndex + 1) % HEIGHTS.length);
+        liveMap.setOnLongClickListener(v -> { askStream(); return true; });
+        liveMap.setLongClickable(true);
         FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(dp(160), dp(180), Gravity.BOTTOM | Gravity.RIGHT);
         mp.rightMargin = mp.bottomMargin = dp(8);
         stage.addView(liveMap, mp);
@@ -114,6 +129,10 @@ public class MainActivity extends Activity implements SensorEventListener {
         FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         sp.topMargin = dp(36); sp.leftMargin = sp.rightMargin = dp(16);
         root.addView(status, sp);
+        status.setOnLongClickListener(v -> {  // swap shadow models to compare their speed on this phone
+            if (shadowInt8 != null) session = session == shadowInt8 ? shadowFp32 : shadowInt8;
+            msPerFrame = 0; return true;
+        });
 
         LinearLayout tabs = new LinearLayout(this); tabs.setBackground(round(CARD, dp(28))); tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
         tabLive = tab("Live"); tabPhoto = tab("Photo");
@@ -241,6 +260,51 @@ public class MainActivity extends Activity implements SensorEventListener {
         return new GeomagneticField((float) l.getLatitude(), (float) l.getLongitude(), 0, System.currentTimeMillis()).getDeclination();
     }
 
+    // ---------- optional stream to a computer (ros2/shadow_bridge.py turns it into ROS 2 messages) ----------
+    void askStream() {
+        SharedPreferences prefs = getSharedPreferences("shadow", MODE_PRIVATE);
+        EditText field = new EditText(this); field.setHint("192.168.1.20:5005"); field.setText(prefs.getString("stream", ""));
+        new AlertDialog.Builder(this).setTitle("Stream detections")
+                .setMessage("Send each frame's tracks as JSON over UDP to this computer on your network. Leave empty to turn off.")
+                .setView(field)
+                .setPositiveButton("Save", (dlg, w) -> { prefs.edit().putString("stream", field.getText().toString().trim()).apply(); openStream(); })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    void openStream() {
+        String target = getSharedPreferences("shadow", MODE_PRIVATE).getString("stream", "");
+        worker.execute(() -> {
+            try {
+                streamHost = null;
+                if (target.isEmpty()) return;
+                int colon = target.lastIndexOf(':');
+                streamPort = Integer.parseInt(target.substring(colon + 1));
+                streamHost = InetAddress.getByName(target.substring(0, colon));
+                if (socket == null) socket = new DatagramSocket();
+            } catch (Exception e) { streamHost = null; runOnUiThread(() -> pill("Stream address not valid: " + target, CORAL)); }
+        });
+    }
+
+    /**
+     * One datagram per frame. Map frame: metres, x to the right of the camera, y ahead, z up, camera at the origin.
+     * Schema documented in ros2/README.md; tools/Replay.java writes the same lines.
+     */
+    void stream(String quiet, double heading, double camHeight, List<GroundMap.Mark> marks, List<GroundMap.Arrow> arrows) {
+        if (streamHost == null || socket == null) return;
+        StringBuilder j = new StringBuilder(String.format(Locale.US,
+                "{\"t\":%d,\"source\":\"phone\",\"heading_deg\":%s,\"camera_height_m\":%.2f,\"quiet\":%s,\"tracks\":[",
+                System.currentTimeMillis(), Double.isNaN(heading) ? "null" : String.format(Locale.US, "%.1f", heading), camHeight,
+                quiet == null ? "null" : "\"" + quiet + "\""));
+        for (int i = 0; i < arrows.size(); i++) {
+            GroundMap.Arrow a = arrows.get(i);
+            j.append(i == 0 ? "" : ",").append(String.format(Locale.US,
+                    "{\"x\":%.2f,\"y\":%.2f,\"vx\":%.2f,\"vy\":%.2f,\"hidden\":%b,\"cross_s\":%s}",
+                    a.x, a.y, a.vx, a.vy, a.hidden, Double.isNaN(a.cross) ? "null" : String.format(Locale.US, "%.2f", a.cross)));
+        }
+        byte[] data = j.append("]}").toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try { socket.send(new DatagramPacket(data, data.length, streamHost, streamPort)); } catch (Exception ignored) {}  // best effort, like the frame rate
+    }
+
     /** Ground positions of the first three cast shadows. Attached shadows are not on the ground, so they are skipped. */
     static List<GroundMap.Mark> marks(List<ShadowLogic.Blob> blobs, double fx, double fy, double[] up, double camHeight,
                                       double shadowDir, double sunElevation) {
@@ -261,38 +325,72 @@ public class MainActivity extends Activity implements SensorEventListener {
         Bitmap frame = preview.getBitmap(S * 3 / 4, S);
         worker.execute(() -> {
             try {
-                float[] prob = infer(frame); int[] gray = gray(frame);
+                long t0 = System.nanoTime();
+                OrtSession model = session;
+                float[] prob = infer(frame, model); int[] gray = gray(frame);
+                double ms = (System.nanoTime() - t0) / 1e6;
+                msPerFrame = msPerFrame == 0 ? ms : .9 * msPerFrame + .1 * ms;
                 List<ShadowLogic.Blob> blobs = ShadowLogic.analyse(prob, gray, prevGray);
                 prevGray = gray;
-                boolean hit = false; for (ShadowLogic.Blob b : blobs) hit |= b.hiddenMover();
-                boolean alert = debounce.push(hit);
-                Bitmap ov = overlayBitmap(prob, blobs);
                 float[] r = rotation; Location l = location; double camHeight = HEIGHTS[heightIndex];
-                List<GroundMap.Mark> marks = new ArrayList<>();
-                String caption = "No motion sensor";
+                double dir = Double.NaN, elevation = Double.NaN, heading = Double.NaN;
+                String sunText = "no location";
                 if (r != null) {
-                    double dir = Double.NaN, elevation = 0;
-                    String sunText = "no location";
+                    heading = Geo.headingFromRotation(r);
                     if (l != null) {
+                        heading += declination(l);  // true north, so it matches the sun
                         double[] sun = Geo.sun(System.currentTimeMillis(), l.getLatitude(), l.getLongitude());
                         elevation = sun[0];
-                        sunText = elevation < Geo.MIN_SUN ? "sun too low" : "sun " + Math.round(elevation) + "°";
-                        dir = sun[1] + 180 - (Geo.headingFromRotation(r) + declination(l));
+                        sunText = elevation < Geo.MIN_SUN ? "sun too low" : "sun " + Math.round(elevation) + "\u00b0";
+                        dir = sun[1] + 180 - heading;
                     }
-                    caption = "cam " + camHeight + " m · " + sunText;
-                    marks = marks(blobs, liveFx, liveFy, Geo.upFromRotation(r), camHeight, dir, elevation);
                 }
-                final List<GroundMap.Mark> shownMarks = marks; final String shownCaption = caption;
+                String quiet = ShadowLogic.quiet(prob, gray, elevation);
+                boolean hit = false;
+                if (quiet == null) for (ShadowLogic.Blob b : blobs) hit |= b.hiddenMover();
+                boolean alert = debounce.push(hit);
+                Bitmap ov = overlayBitmap(prob, blobs);
+                List<GroundMap.Mark> marks = new ArrayList<>();
+                List<GroundMap.Arrow> arrows = new ArrayList<>();
+                List<Tracker.Track> tracks = new ArrayList<>();
+                double h = Math.toRadians(heading);
+                if (r != null && quiet == null) {
+                    marks = marks(blobs, liveFx, liveFy, Geo.upFromRotation(r), camHeight, dir, Double.isNaN(elevation) ? 0 : elevation);
+                    // world frame: x east, y north, phone at the origin; turning the phone does not move the shadows
+                    double[] wx = new double[marks.size()], wy = new double[marks.size()]; boolean[] hid = new boolean[marks.size()];
+                    for (int i = 0; i < marks.size(); i++) {
+                        Geo.Spot sp = marks.get(i).spot;
+                        double mx = Double.isNaN(sp.footX) ? sp.cx : sp.footX, my = Double.isNaN(sp.footX) ? sp.cy : sp.footY;
+                        wx[i] = mx * Math.cos(h) + my * Math.sin(h); wy[i] = -mx * Math.sin(h) + my * Math.cos(h); hid[i] = marks.get(i).hidden;
+                    }
+                    for (Tracker.Track t : tracker.update(System.currentTimeMillis(), wx, wy, hid)) {
+                        if (!t.confirmed()) continue;
+                        tracks.add(t);
+                        double cross = Tracker.crossTime(t, 0, 0, h, PATH_HALF_WIDTH);
+                        arrows.add(new GroundMap.Arrow(t.x * Math.cos(h) - t.y * Math.sin(h), t.x * Math.sin(h) + t.y * Math.cos(h),
+                                t.vx * Math.cos(h) - t.vy * Math.sin(h), t.vx * Math.sin(h) + t.vy * Math.cos(h), t.hidden, cross));
+                    }
+                }
+                double soonest = Double.NaN;  // first hidden mover to cross the path
+                for (GroundMap.Arrow ar : arrows) if (ar.hidden && !(ar.cross >= soonest)) soonest = ar.cross;
+                String caption = quiet != null ? quiet : r == null ? "No motion sensor" : "cam " + camHeight + " m \u00b7 " + sunText;
+                caption += String.format(Locale.US, " \u00b7 %.0f ms%s", msPerFrame, model == shadowInt8 ? " int8" : "");
+                stream(quiet, heading, camHeight, marks, arrows);
+                final List<GroundMap.Mark> shownMarks = marks; final List<GroundMap.Arrow> shownArrows = arrows;
+                final String shownCaption = caption; final double cross = soonest;
                 runOnUiThread(() -> {
                     if (!running) return;
                     BitmapDrawable d = new BitmapDrawable(getResources(), ov); d.setFilterBitmap(true); overlay.setImageDrawable(d);
-                    liveMap.show(shownMarks, shownCaption, liveFx);
-                    if (alert) pill(!shownMarks.isEmpty() && shownMarks.get(0).hidden
-                            ? "Hidden mover · about " + Math.max(1, Math.round(shownMarks.get(0).spot.distance)) + " m away"
-                            : "Hidden mover — a shadow moves with no one in view", CORAL);
+                    liveMap.show(shownMarks, shownArrows, shownCaption, liveFx);
+                    String near = !shownMarks.isEmpty() && shownMarks.get(0).hidden
+                            ? " \u00b7 " + Math.max(1, Math.round(shownMarks.get(0).spot.distance)) + " m" : "";
+                    if (quiet != null) pill("Can't help here: " + quiet.toLowerCase(Locale.US), CARD);
+                    else if (alert) pill(!Double.isNaN(cross)
+                            ? String.format(Locale.US, "Hidden mover%s \u00b7 crosses your path in ~%.1f s", near, cross)
+                            : "Hidden mover" + (near.isEmpty() ? " \u2014 a shadow moves with no one in view" : near), CORAL);
                     else if (blobs.isEmpty()) pill("No shadows in view", CARD);
                     else pill(blobs.size() + (blobs.size() == 1 ? " shadow" : " shadows")
-                            + (blobs.get(0).hidden > .5f ? " · caster not in view" : " · casters in view"), CARD);  // sorted by hidden
+                            + (blobs.get(0).hidden > .5f ? " \u00b7 caster not in view" : " \u00b7 casters in view"), CARD);  // sorted by hidden
                     preview.post(this::tick);
                 });
             } catch (Exception e) { runOnUiThread(() -> pill("Inference error: " + e.getMessage(), CORAL)); }
@@ -305,6 +403,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         Sensor s = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         if (s != null) sm.registerListener(this, s, SensorManager.SENSOR_DELAY_UI);
         requestLocation();
+        openStream();
         if (live) startCamera();
     }
     @Override protected void onPause() { getSystemService(SensorManager.class).unregisterListener(this); stopCamera(); super.onPause(); }
@@ -322,6 +421,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                 while (session == null) Thread.sleep(100);
                 float[] prob = infer(img);
                 List<ShadowLogic.Blob> blobs = ShadowLogic.analyse(prob, null, null);
+                double sunEl = Double.NaN;
+                if (photoTime > 0 && !Double.isNaN(photoLat)) sunEl = Geo.sun(photoTime, photoLat, photoLon)[0];
+                photoQuiet = ShadowLogic.quiet(prob, gray(img), sunEl);
                 for (int i = 0; i < Math.min(4, blobs.size()); i++) blobs.get(i).kind = caster(img, blobs.get(i));
                 Bitmap shown = img.copy(Bitmap.Config.ARGB_8888, true);
                 Canvas c = new Canvas(shown);
@@ -337,7 +439,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         int cover = 0; for (int i = 0; i < N * N; i++) if (prob[i] > .5f) cover++;
         ShadowLogic.Blob top = blobs.isEmpty() ? null : blobs.get(0);
         boolean hidden = top != null && top.hidden > .5f;
-        pill(top == null ? "No shadows found" : hidden ? "Shadow A has no visible caster" : "Every shadow has a visible caster", hidden ? CORAL : top == null ? CARD : OK);
+        if (photoQuiet != null) pill("Can't trust these shadows: " + photoQuiet.toLowerCase(Locale.US), CARD);
+        else pill(top == null ? "No shadows found" : hidden ? "Shadow A has no visible caster" : "Every shadow has a visible caster", hidden ? CORAL : top == null ? CARD : OK);
 
         LinearLayout sum = new LinearLayout(this); sum.setPadding(0, dp(20), 0, dp(8));
         sum.addView(stat(Math.round(100f * cover / (N * N)) + "%", "of the image is shadow"), new LinearLayout.LayoutParams(0, -2, 1));
@@ -494,14 +597,16 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
-    float[] infer(Bitmap src) throws Exception {
+    float[] infer(Bitmap src) throws Exception { return infer(src, session); }
+
+    float[] infer(Bitmap src, OrtSession model) throws Exception {
         Bitmap b = Bitmap.createScaledBitmap(src, S, S, true);
         int[] px = new int[S * S]; b.getPixels(px, 0, S, 0, 0, S, S);
         FloatBuffer fb = FloatBuffer.allocate(3 * S * S);
         for (int c = 0; c < 3; c++) for (int p : px) fb.put((p >> (16 - 8 * c)) & 255); // RGB planes, 0..255
         fb.rewind();
         try (OnnxTensor t = OnnxTensor.createTensor(env, fb, new long[]{1, 3, S, S});
-             OrtSession.Result r = session.run(Collections.singletonMap("img", t))) {
+             OrtSession.Result r = model.run(Collections.singletonMap("img", t))) {
             float[] out = new float[4 * N * N];
             ((OnnxTensor) r.get(0)).getFloatBuffer().get(out);
             return out;

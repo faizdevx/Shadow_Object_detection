@@ -23,16 +23,27 @@ public class GroundMap extends View {
         }
     }
 
+    /** A tracked shadow in map coordinates (x right, y ahead), with velocity and when it crosses the path. */
+    static final class Arrow {
+        final double x, y, vx, vy, cross; final boolean hidden;
+        Arrow(double x, double y, double vx, double vy, boolean hidden, double cross) {
+            this.x = x; this.y = y; this.vx = vx; this.vy = vy; this.hidden = hidden; this.cross = cross;
+        }
+    }
+
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private List<Mark> marks = new ArrayList<>();
+    private List<Arrow> arrows = new ArrayList<>();
     private String caption = "";
     private double halfFov = 27;
     private final float dp;
 
     public GroundMap(Context c) { super(c); dp = c.getResources().getDisplayMetrics().density; }
 
-    void show(List<Mark> marks, String caption, double fx) {
-        this.marks = marks; this.caption = caption; halfFov = Math.toDegrees(Math.atan(.5 / fx));
+    void show(List<Mark> marks, String caption, double fx) { show(marks, new ArrayList<>(), caption, fx); }
+
+    void show(List<Mark> marks, List<Arrow> arrows, String caption, double fx) {
+        this.marks = marks; this.arrows = arrows; this.caption = caption; halfFov = Math.toDegrees(Math.atan(.5 / fx));
         StringBuilder said = new StringBuilder("Top-down map. ").append(caption);
         for (Mark m : marks) said.append(". Shadow ").append(m.name).append(", ").append(m.describe());
         setContentDescription(said);
@@ -78,6 +89,18 @@ public class GroundMap extends View {
             p.setStyle(Paint.Style.FILL); p.setTextSize(12 * dp); p.setTypeface(Typeface.DEFAULT_BOLD); p.setColor(0xFFECEDEF);
             c.drawText(String.valueOf(m.name), x + 10 * dp, y + 4 * dp, p); p.setTypeface(null);
         }
+        p.setStrokeWidth(2 * dp);
+        for (Arrow a : arrows) {  // where each tracked shadow will be in one second
+            if (Math.hypot(a.vx, a.vy) < .3) continue;
+            float x0 = cx + (float) a.x * scale, y0 = cy - (float) a.y * scale;
+            float x1 = x0 + (float) a.vx * scale, y1 = y0 - (float) a.vy * scale;
+            p.setColor(a.hidden ? MainActivity.CORAL : 0xFFECEDEF); p.setStyle(Paint.Style.STROKE);
+            c.drawLine(x0, y0, x1, y1, p);
+            double ang = Math.atan2(y1 - y0, x1 - x0);
+            for (double side : new double[]{-.5, .5})
+                c.drawLine(x1, y1, x1 - 6 * dp * (float) Math.cos(ang + side), y1 - 6 * dp * (float) Math.sin(ang + side), p);
+        }
+        p.setStrokeWidth(dp);
         c.restore();
 
         p.setStyle(Paint.Style.FILL); p.setColor(0xFFECEDEF);
