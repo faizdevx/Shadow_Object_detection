@@ -7,6 +7,14 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.hardware.GeomagneticField;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.graphics.*;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -24,13 +32,16 @@ import android.widget.*;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.FloatBuffer;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements SensorEventListener {
     static final int S = 256, N = ShadowLogic.N, PICK = 1;
     static final int BG = 0xFF0D0E11, CARD = 0xFF17191E, TEXT = 0xFFECEDEF, DIM = 0xFF8A8F98,
             BLUE = 0xFF7AA2FF, CORAL = 0xFFFF6B5A, OK = 0xFF5AD19A;
@@ -41,6 +52,12 @@ public class MainActivity extends Activity {
     TextView status, verdict, tabLive, tabPhoto; LinearLayout results;
     CameraDevice camera; boolean live = true, running; int[] prevGray;
     final ShadowLogic.Debounce debounce = new ShadowLogic.Debounce();
+
+    static final double[] HEIGHTS = {0.3, 0.5, 1.0, 1.4, 1.8, 2.5};  // camera above the ground, tap the live map to change
+    GroundMap liveMap; int heightIndex = 3; boolean askedPermissions;
+    double liveFx = 1.0, liveFy = 0.75;  // focal length / preview width and height, replaced by the camera's own
+    volatile float[] rotation; volatile Location location;
+    long photoTime; double photoLat, photoLon, photoHeading, photoF35;  // from the picked photo's EXIF
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -65,6 +82,11 @@ public class MainActivity extends Activity {
         preview = new TextureView(this); overlay = new ImageView(this); overlay.setScaleType(ImageView.ScaleType.FIT_XY);
         stage.addView(preview, match()); stage.addView(overlay, match());
         stage.setClipToOutline(true); stage.setBackground(round(BG, dp(20)));
+        liveMap = new GroundMap(this);
+        liveMap.setOnClickListener(v -> heightIndex = (heightIndex + 1) % HEIGHTS.length);
+        FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(dp(160), dp(180), Gravity.BOTTOM | Gravity.RIGHT);
+        mp.rightMargin = mp.bottomMargin = dp(8);
+        stage.addView(liveMap, mp);
         livePage.addView(stage, new FrameLayout.LayoutParams(w, w * 4 / 3, Gravity.CENTER)); // camera preview is 4:3
         preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             public void onSurfaceTextureAvailable(SurfaceTexture s, int a, int c) { startCamera(); }
@@ -136,9 +158,11 @@ public class MainActivity extends Activity {
     // ---------- live camera ----------
     void startCamera() {
         if (!live || camera != null || !preview.isAvailable()) return;
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, 0); return;
+        if (!askedPermissions && (!granted(Manifest.permission.CAMERA) || !granted(Manifest.permission.ACCESS_COARSE_LOCATION))) {
+            askedPermissions = true;  // location is optional: it only gives the sun's position
+            requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.ACCESS_COARSE_LOCATION}, 0); return;
         }
+        if (!granted(Manifest.permission.CAMERA)) { pill("Camera permission is needed for Live", CORAL); return; }
         try {
             CameraManager cm = getSystemService(CameraManager.class);
             String id = null;
@@ -149,6 +173,12 @@ public class MainActivity extends Activity {
             for (Size s : cm.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputSizes(SurfaceTexture.class))
                 if (s.getWidth() * 3 == s.getHeight() * 4 && s.getWidth() <= 1280) { size = s; break; } // largest 4:3 up to 1280 (list is descending)
             final Size sz = size;
+            CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+            float[] focal = cc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            android.util.SizeF chip = cc.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+            if (focal != null && focal.length > 0 && chip != null) {  // sensor is mounted sideways in a portrait phone
+                liveFx = focal[0] / chip.getHeight(); liveFy = focal[0] / chip.getWidth();
+            }
             cm.openCamera(id, new CameraDevice.StateCallback() {
                 public void onOpened(CameraDevice d) {
                     camera = d;
@@ -175,8 +205,53 @@ public class MainActivity extends Activity {
     void stopCamera() { running = false; if (camera != null) { camera.close(); camera = null; } overlay.setImageDrawable(null); }
 
     @Override public void onRequestPermissionsResult(int r, String[] p, int[] g) {
-        if (g.length > 0 && g[0] == PackageManager.PERMISSION_GRANTED) startCamera();
-        else pill("Camera permission is needed for Live", CORAL);
+        requestLocation();
+        startCamera();
+    }
+
+    boolean granted(String permission) { return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED; }
+
+    // ---------- where the phone is and how it is held ----------
+    void requestLocation() {
+        if (!granted(Manifest.permission.ACCESS_COARSE_LOCATION)) return;
+        LocationManager lm = getSystemService(LocationManager.class);
+        for (String provider : lm.getProviders(true)) {
+            try {
+                Location last = lm.getLastKnownLocation(provider);
+                if (last != null && (location == null || last.getTime() > location.getTime())) location = last;
+                // a cached fix may be from another city, so always ask for a fresh one too
+                if (!provider.equals(LocationManager.PASSIVE_PROVIDER)) lm.requestSingleUpdate(provider, new LocationListener() {
+                    public void onLocationChanged(Location l) { location = l; }
+                    public void onStatusChanged(String p, int status, android.os.Bundle extras) {}
+                    public void onProviderEnabled(String p) {}
+                    public void onProviderDisabled(String p) {}
+                }, getMainLooper());
+            } catch (SecurityException ignored) {}  // this provider needs precise location
+        }
+    }
+
+    @Override public void onSensorChanged(SensorEvent e) {
+        float[] r = new float[9];
+        SensorManager.getRotationMatrixFromVector(r, e.values);
+        rotation = r;
+    }
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    static double declination(Location l) {
+        return new GeomagneticField((float) l.getLatitude(), (float) l.getLongitude(), 0, System.currentTimeMillis()).getDeclination();
+    }
+
+    /** Ground positions of the first three cast shadows. Attached shadows are not on the ground, so they are skipped. */
+    static List<GroundMap.Mark> marks(List<ShadowLogic.Blob> blobs, double fx, double fy, double[] up, double camHeight,
+                                      double shadowDir, double sunElevation) {
+        List<GroundMap.Mark> out = new ArrayList<>();
+        for (int i = 0; i < blobs.size() && out.size() < 3; i++) {
+            ShadowLogic.Blob b = blobs.get(i);
+            if (b.cast < .4f) continue;
+            Geo.Spot s = Geo.locate(b.cells, N, fx, fy, up, camHeight, shadowDir, sunElevation);
+            if (s != null) out.add(new GroundMap.Mark(s, (char) ('A' + i), b.hidden > .5f));
+        }
+        return out;
     }
 
     /** One frame: grab a small bitmap on the UI thread, infer on the worker, draw, repeat. */
@@ -192,20 +267,47 @@ public class MainActivity extends Activity {
                 boolean hit = false; for (ShadowLogic.Blob b : blobs) hit |= b.hiddenMover();
                 boolean alert = debounce.push(hit);
                 Bitmap ov = overlayBitmap(prob, blobs);
+                float[] r = rotation; Location l = location; double camHeight = HEIGHTS[heightIndex];
+                List<GroundMap.Mark> marks = new ArrayList<>();
+                String caption = "No motion sensor";
+                if (r != null) {
+                    double dir = Double.NaN, elevation = 0;
+                    String sunText = "no location";
+                    if (l != null) {
+                        double[] sun = Geo.sun(System.currentTimeMillis(), l.getLatitude(), l.getLongitude());
+                        elevation = sun[0];
+                        sunText = elevation < Geo.MIN_SUN ? "sun too low" : "sun " + Math.round(elevation) + "°";
+                        dir = sun[1] + 180 - (Geo.headingFromRotation(r) + declination(l));
+                    }
+                    caption = "cam " + camHeight + " m · " + sunText;
+                    marks = marks(blobs, liveFx, liveFy, Geo.upFromRotation(r), camHeight, dir, elevation);
+                }
+                final List<GroundMap.Mark> shownMarks = marks; final String shownCaption = caption;
                 runOnUiThread(() -> {
                     if (!running) return;
                     BitmapDrawable d = new BitmapDrawable(getResources(), ov); d.setFilterBitmap(true); overlay.setImageDrawable(d);
-                    if (alert) pill("Hidden mover — a shadow moves with no one in view", CORAL);
+                    liveMap.show(shownMarks, shownCaption, liveFx);
+                    if (alert) pill(!shownMarks.isEmpty() && shownMarks.get(0).hidden
+                            ? "Hidden mover · about " + Math.max(1, Math.round(shownMarks.get(0).spot.distance)) + " m away"
+                            : "Hidden mover — a shadow moves with no one in view", CORAL);
                     else if (blobs.isEmpty()) pill("No shadows in view", CARD);
-                    else pill(blobs.size() + (blobs.size() == 1 ? " shadow" : " shadows") + " · casters in view", CARD);
+                    else pill(blobs.size() + (blobs.size() == 1 ? " shadow" : " shadows")
+                            + (blobs.get(0).hidden > .5f ? " · caster not in view" : " · casters in view"), CARD);  // sorted by hidden
                     preview.post(this::tick);
                 });
             } catch (Exception e) { runOnUiThread(() -> pill("Inference error: " + e.getMessage(), CORAL)); }
         });
     }
 
-    @Override protected void onResume() { super.onResume(); if (live) startCamera(); }
-    @Override protected void onPause() { stopCamera(); super.onPause(); }
+    @Override protected void onResume() {
+        super.onResume();
+        SensorManager sm = getSystemService(SensorManager.class);
+        Sensor s = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        if (s != null) sm.registerListener(this, s, SensorManager.SENSOR_DELAY_UI);
+        requestLocation();
+        if (live) startCamera();
+    }
+    @Override protected void onPause() { getSystemService(SensorManager.class).unregisterListener(this); stopCamera(); super.onPause(); }
 
     // ---------- photo ----------
     void pick() { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), PICK); }
@@ -241,6 +343,7 @@ public class MainActivity extends Activity {
         sum.addView(stat(Math.round(100f * cover / (N * N)) + "%", "of the image is shadow"), new LinearLayout.LayoutParams(0, -2, 1));
         sum.addView(stat(String.valueOf(blobs.size()), blobs.size() == 1 ? "shadow region" : "shadow regions"), new LinearLayout.LayoutParams(0, -2, 1));
         results.addView(sum);
+        addPhotoMap(blobs);
 
         for (int i = 0; i < Math.min(4, blobs.size()); i++) {
             ShadowLogic.Blob b = blobs.get(i);
@@ -270,6 +373,78 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-1, -2); ap.topMargin = dp(20); results.addView(again, ap);
     }
 
+    /**
+     * A photo carries no tilt or camera height, so those are sliders. Sun height and direction are filled in from the
+     * photo's time, place and compass when it has them.
+     */
+    void addPhotoMap(List<ShadowLogic.Blob> blobs) {
+        boolean any = false;
+        for (ShadowLogic.Blob b : blobs) any |= b.cast >= .4f;
+        if (!any || photo.getDrawable() == null) return;
+        double lat = photoLat, lon = photoLon;
+        if (Double.isNaN(lat) && location != null) { lat = location.getLatitude(); lon = location.getLongitude(); }
+        int[] value = {14, 15, 45, 0};  // height in decimetres, tilt down, sun height, shadow direction (degrees)
+        String source = "Sun not known from this photo: set it by eye.";
+        if (photoTime > 0 && !Double.isNaN(lat)) {
+            double[] sun = Geo.sun(photoTime, lat, lon);
+            if (sun[0] >= Geo.MIN_SUN) {
+                value[2] = (int) Math.round(Math.min(85, sun[0]));
+                source = "Sun height from the photo's time and " + (Double.isNaN(photoLat) ? "your location." : "place.");
+                if (!Double.isNaN(photoHeading)) {
+                    value[3] = (int) Math.round(((sun[1] + 180 - photoHeading) % 360 + 540) % 360 - 180);
+                    source += " Direction from its compass.";
+                } else source += " Set the direction by eye.";
+            }
+        }
+        Bitmap shown = ((BitmapDrawable) photo.getDrawable()).getBitmap();
+        double f = photoF35 / 43.27 * Math.hypot(shown.getWidth(), shown.getHeight());
+        double fx = f / shown.getWidth(), fy = f / shown.getHeight();
+
+        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(round(CARD, dp(18))); card.setPadding(dp(12), dp(12), dp(12), dp(12));
+        card.addView(text("Top-down view", 16, TEXT));
+        TextView from = text(source, 12, DIM); from.setPadding(0, dp(2), 0, dp(8)); card.addView(from);
+        GroundMap map = new GroundMap(this);
+        card.addView(map, new LinearLayout.LayoutParams(-1, dp(260)));
+        Runnable draw = () -> map.show(marks(blobs, fx, fy, Geo.upFromTilt(value[1]), value[0] / 10.0, value[3], value[2]),
+                "cam " + value[0] / 10.0 + " m \u00b7 sun " + value[2] + "\u00b0", fx);
+        slider(card, "Camera height", " m", value, 0, 3, 30, 10, draw);
+        slider(card, "Camera tilted down", "\u00b0", value, 1, 0, 70, 1, draw);
+        slider(card, "Sun height", "\u00b0", value, 2, 8, 85, 1, draw);
+        slider(card, "Shadows point (0 = away, 90 = right)", "\u00b0", value, 3, -180, 180, 1, draw);
+        TextView how = text("Needs flat ground and sunlight. \u2265 means the shadow is cut off or covered: the caster is at least that tall and stands at the ring or beyond it, toward the sun.", 12, DIM);
+        how.setPadding(0, dp(8), 0, 0); card.addView(how);
+        draw.run();
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(12);
+        results.addView(card, lp);
+    }
+
+    void slider(LinearLayout into, String name, String unit, int[] value, int i, int min, int max, int divide, Runnable changed) {
+        TextView label = text("", 13, DIM); label.setPadding(0, dp(10), 0, 0);
+        Runnable say = () -> label.setText(name + ": " + (divide == 1 ? String.valueOf(value[i]) : String.valueOf(value[i] / (double) divide)) + unit);
+        SeekBar bar = new SeekBar(this); bar.setMax(max - min); bar.setProgress(value[i] - min); bar.setContentDescription(name);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean byUser) { value[i] = min + progress; say.run(); changed.run(); }
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) {}
+        });
+        say.run();
+        into.addView(label); into.addView(bar);
+    }
+
+    /** Time, place, compass and lens from the photo; every one may be missing (pickers often strip the place). */
+    void readPose(ExifInterface exif) {
+        photoTime = 0; photoLat = photoLon = photoHeading = Double.NaN;
+        int f35 = exif.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0);
+        photoF35 = f35 > 0 ? f35 : 26;  // a typical phone main camera
+        float[] place = new float[2];
+        if (exif.getLatLong(place) && (place[0] != 0 || place[1] != 0)) { photoLat = place[0]; photoLon = place[1]; }
+        photoHeading = exif.getAttributeDouble(ExifInterface.TAG_GPS_IMG_DIRECTION, Double.NaN);
+        String when = exif.getAttribute(ExifInterface.TAG_DATETIME);
+        try { if (when != null) photoTime = new SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(when).getTime(); }
+        catch (java.text.ParseException ignored) {}
+    }
+
     Bitmap load(Uri uri) throws Exception {
         byte[] bytes;
         try (InputStream in = getContentResolver().openInputStream(uri)) { bytes = readAll(in); }
@@ -281,7 +456,9 @@ public class MainActivity extends Activity {
         if (b == null) throw new IllegalArgumentException("not an image");
         int rot;
         try (InputStream in = new java.io.ByteArrayInputStream(bytes)) {
-            int or = new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1);
+            ExifInterface exif = new ExifInterface(in);
+            readPose(exif);
+            int or = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1);
             rot = or == 6 ? 90 : or == 3 ? 180 : or == 8 ? 270 : 0;
         }
         if (rot == 0) return b;

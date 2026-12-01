@@ -31,6 +31,29 @@ nothing next to it moves**, which is the signature of someone out of sight.
 | **Live** | Back camera, real time. Shadows are tinted blue. When a shadow moves and no caster is in view, the pill turns coral and reads *"Hidden mover"*. |
 | **Photo** | Upload an image. You get every shadow region, the chance that its caster is cut off or covered, and what the caster probably is (person, vehicle, bike/motorbike, animal, pole/sign, other object), from a second model that reads the shadow alone. |
 
+## Top-down view: where and how tall
+
+<p align="center">
+  <img src="docs/topdown.jpg" width="240" alt="Top-down view of the umbrella shadow on the ground, a dashed ring where its hidden caster stands, and four sliders">
+</p>
+
+Both modes place cast shadows on a map of the ground around the camera, in metres. A dashed ring marks where a hidden
+caster stands.
+
+- **Distance** comes from the camera's lens, its height above the ground and its tilt (`Geo.locate`).
+- **Height** comes from the sun: `height = shadow length × tan(sun elevation)`. The caster stands at the sun-side end
+  of the shadow. `≥` means the shadow is covered or cut off, so the caster is at least that tall and stands there or
+  further toward the sun. Anything over 4 m reads "too big to size" (buildings, walls, merged shadows).
+- **Live** reads tilt and compass from the phone's sensors and computes the sun from the time and your approximate
+  location. Tap the map to change the camera height (0.3 to 2.5 m; the default is 1.4 m).
+- **Photo** has no tilt in the file, so camera height, tilt, sun height and shadow direction are sliders. Sun height and
+  direction are filled in when the photo records its time, place and compass heading.
+
+The location permission is optional and only used to compute the sun's position, on the phone.
+
+How well it measures: on synthetic data in `LogicTest`, a 1.7 m caster comes back within 0.3 m and its foot within
+0.35 m. **It has not been checked against measured objects in the real world.**
+
 ## How it works
 
 ```
@@ -132,8 +155,13 @@ Keep that key, because updates must be signed with it. Use `-Emulator` to also p
 3. Slide the toy slowly. Its shadow moves while nothing visible moves, and the pill turns coral: *Hidden mover*.
 4. Move the toy into view and keep sliding it. The pixels next to the shadow now change with it, so the pill goes back to *casters in view*.
 
+A desk lamp is not the sun, so ignore the map's heights in this test.
+
 ## Limits
 
+- The map assumes flat ground. A shadow on a wall or slope lands in the wrong place.
+- Heights need real sunlight, with the sun at least 8° up, and a working compass. Indoors they mean nothing.
+- Distances and heights scale with the camera height: set it wrong by 20% and both are 20% off.
 - Photo mode still misses about a third of hidden casters. One example: a dress-stand shadow on a wall, cropped so
   only a few hooks of the stand remain, scores just below the cut-off.
 - The caster-type guess is right about two times in three when the caster is hidden. Pole/sign is weak: it learned

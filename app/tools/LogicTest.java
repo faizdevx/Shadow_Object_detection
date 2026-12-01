@@ -1,3 +1,4 @@
+import com.faiz.shadow.Geo;
 import com.faiz.shadow.ShadowLogic;
 import java.util.List;
 
@@ -48,7 +49,43 @@ public class LogicTest {
 
         ShadowLogic.Debounce d = new ShadowLogic.Debounce();
         check(!d.push(true) && !d.push(false) && d.push(true) == false && d.push(true), "debounce 3 of 5");
+        geometry();
         System.out.println("logic tests passed");
     }
 
+
+    /** A 1.7 m caster's shadow, drawn through a camera with an independent projection, must come back in metres. */
+    static void geometry() {
+        // sun over Lucknow: solar noon in December and June, and sunrise side at the March equinox
+        double[] dec = Geo.sun(java.time.Instant.parse("2026-12-21T06:34:00Z").toEpochMilli(), 26.85, 80.95);
+        check(Math.abs(dec[0] - 39.7) < 1 && Math.abs(dec[1] - 180) < 3, "December noon sun: " + dec[0] + " " + dec[1]);
+        double[] jun = Geo.sun(java.time.Instant.parse("2026-06-21T06:38:00Z").toEpochMilli(), 26.85, 80.95);
+        check(Math.abs(jun[0] - 86.6) < 1, "June noon sun: " + jun[0]);
+        double[] morn = Geo.sun(java.time.Instant.parse("2026-03-20T01:30:00Z").toEpochMilli(), 26.85, 80.95);
+        check(morn[0] > 5 && morn[0] < 25 && morn[1] > 85 && morn[1] < 110, "equinox morning sun is in the east: " + morn[1]);
+
+        double camH = 1.4, tilt = Math.toRadians(20), fx = 1.0, fy = 0.75;
+        double footX = -0.6, footY = 3.0, sunEl = 40, dir = 60, length = 1.7 / Math.tan(Math.toRadians(sunEl));
+        double ax = Math.sin(Math.toRadians(dir)), ay = Math.cos(Math.toRadians(dir));
+        boolean[] cells = new boolean[N * N];
+        for (double a = 0; a <= length; a += .01)
+            for (double w = -.12; w <= .12; w += .01) {
+                double x = footX + a * ax + w * ay, y = footY + a * ay - w * ax;
+                double zc = y * Math.cos(tilt) + camH * Math.sin(tilt), yc = -y * Math.sin(tilt) + camH * Math.cos(tilt);
+                int u = (int) ((.5 + fx * x / zc) * N), v = (int) ((.5 + fy * yc / zc) * N);
+                if (u >= 0 && v >= 0 && u < N && v < N) cells[v * N + u] = true;
+            }
+        Geo.Spot s = Geo.locate(cells, N, fx, fy, Geo.upFromTilt(20), camH, dir, sunEl);
+        check(s != null && Math.abs(s.height - 1.7) < .3, "caster height " + (s == null ? "none" : s.height));
+        check(Math.hypot(s.footX - footX, s.footY - footY) < .35, "caster foot " + s.footX + " " + s.footY);
+        Geo.Spot noSun = Geo.locate(cells, N, fx, fy, Geo.upFromTilt(20), camH, Double.NaN, 0);
+        check(Double.isNaN(noSun.height) && noSun.distance > 2 && noSun.distance < 3.5, "no sun: distance only");
+        check(Geo.locate(cells, N, fx, fy, Geo.upFromTilt(-45), camH, dir, sunEl) == null, "looking up finds no ground");
+
+        // rotation matrix of an upright phone facing east: device x = south, y = up, z (screen) = west
+        float[] r = {0, 0, -1, -1, 0, 0, 0, 1, 0};
+        check(Math.abs(Geo.headingFromRotation(r) - 90) < .01, "heading east");
+        double[] up = Geo.upFromRotation(r);
+        check(Math.abs(up[1] + 1) < .01 && Math.abs(up[2]) < .01, "upright phone: up is image-up");
+    }
 }
