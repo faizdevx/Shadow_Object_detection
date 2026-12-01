@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
             BLUE = 0xFF7AA2FF, CORAL = 0xFFFF6B5A, OK = 0xFF5AD19A;
 
     final ExecutorService worker = Executors.newSingleThreadExecutor();
-    OrtEnvironment env; OrtSession session;
+    OrtEnvironment env; OrtSession session, casterModel;
     FrameLayout livePage; ScrollView photoPage; TextureView preview; ImageView overlay, photo;
     TextView status, verdict, tabLive, tabPhoto; LinearLayout results;
     CameraDevice camera; boolean live = true, running; int[] prevGray;
@@ -49,7 +49,8 @@ public class MainActivity extends Activity {
         worker.execute(() -> {
             try {
                 env = OrtEnvironment.getEnvironment();
-                session = env.createSession(asset("shadow.onnx"), new OrtSession.SessionOptions());
+                casterModel = env.createSession(asset("caster.onnx"), new OrtSession.SessionOptions());
+                session = env.createSession(asset("shadow.onnx"), new OrtSession.SessionOptions()); // set last: it gates inference
             } catch (Exception e) { runOnUiThread(() -> pill("Model failed to load: " + e.getMessage(), CORAL)); }
         });
     }
@@ -186,7 +187,7 @@ public class MainActivity extends Activity {
         worker.execute(() -> {
             try {
                 float[] prob = infer(frame); int[] gray = gray(frame);
-                List<ShadowLogic.Blob> blobs = ShadowLogic.analyse(prob, gray, prevGray, 3f / 4);
+                List<ShadowLogic.Blob> blobs = ShadowLogic.analyse(prob, gray, prevGray);
                 prevGray = gray;
                 boolean hit = false; for (ShadowLogic.Blob b : blobs) hit |= b.hiddenMover();
                 boolean alert = debounce.push(hit);
@@ -218,7 +219,8 @@ public class MainActivity extends Activity {
                 Bitmap img = load(uri);
                 while (session == null) Thread.sleep(100);
                 float[] prob = infer(img);
-                List<ShadowLogic.Blob> blobs = ShadowLogic.analyse(prob, null, null, img.getWidth() / (float) img.getHeight());
+                List<ShadowLogic.Blob> blobs = ShadowLogic.analyse(prob, null, null);
+                for (int i = 0; i < Math.min(4, blobs.size()); i++) blobs.get(i).kind = caster(img, blobs.get(i));
                 Bitmap shown = img.copy(Bitmap.Config.ARGB_8888, true);
                 Canvas c = new Canvas(shown);
                 c.drawBitmap(overlayBitmap(prob, blobs), null, new Rect(0, 0, shown.getWidth(), shown.getHeight()), new Paint(Paint.FILTER_BITMAP_FLAG));
@@ -254,13 +256,14 @@ public class MainActivity extends Activity {
             TextView sub = text("Cast shadow " + pct(b.cast) + "  ·  " + (b.hidden > .5f ? "caster cut off or covered" : "caster in view"), 13, DIM); sub.setPadding(0, dp(6), 0, dp(12));
             card.addView(sub);
             card.addView(text("If hidden, it may be", 13, DIM));
-            Integer[] order = {0, 1, 2, 3};
+            Integer[] order = new Integer[ShadowLogic.KINDS.length];
+            for (int k = 0; k < order.length; k++) order[k] = k;
             Arrays.sort(order, (x, y) -> Float.compare(b.kind[y], b.kind[x]));
-            for (int k : order) card.addView(bar(ShadowLogic.KINDS[k], b.kind[k], b.hidden > .5f ? CORAL : BLUE));
+            for (int k : Arrays.copyOf(order, 4)) card.addView(bar(ShadowLogic.KINDS[k], b.kind[k], b.hidden > .5f ? CORAL : BLUE));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(12);
             results.addView(card, lp);
         }
-        TextView note = text("Caster guesses come from the shadow's shape and size, so treat them as hints. Shadows stretch with low light.", 12, DIM);
+        TextView note = text("Caster guesses come from a model that reads the shadow alone. Shadows stretch and blur in low light, so treat them as estimates.", 12, DIM);
         note.setPadding(dp(4), dp(16), dp(4), 0); results.addView(note);
         TextView again = text("Choose another photo", 15, TEXT); again.setGravity(Gravity.CENTER); again.setPadding(0, dp(14), 0, dp(14));
         again.setBackground(round(CARD, dp(24))); again.setOnClickListener(v -> pick());
@@ -287,6 +290,33 @@ public class MainActivity extends Activity {
     }
 
     // ---------- model ----------
+    /**
+     * Caster model on one shadow: a square crop around it (margin 25%, slid inside the photo) plus its mask,
+     * the same input train/caster.py crop() builds. Returns probabilities over ShadowLogic.KINDS.
+     */
+    float[] caster(Bitmap img, ShadowLogic.Blob b) throws Exception {
+        final int C = 112;
+        int W = img.getWidth(), H = img.getHeight();
+        float x0 = b.minX * W / (float) N, x1 = (b.maxX + 1) * W / (float) N, y0 = b.minY * H / (float) N, y1 = (b.maxY + 1) * H / (float) N;
+        int side = (int) Math.min(Math.max(x1 - x0, y1 - y0) * 1.5f + 2, Math.min(W, H));
+        int cx = (int) Math.max(0, Math.min((x0 + x1 - side) / 2, W - side)), cy = (int) Math.max(0, Math.min((y0 + y1 - side) / 2, H - side));
+        Bitmap c = Bitmap.createScaledBitmap(Bitmap.createBitmap(img, cx, cy, side, side), C, C, true);
+        int[] px = new int[C * C]; c.getPixels(px, 0, C, 0, 0, C, C);
+        FloatBuffer fb = FloatBuffer.allocate(4 * C * C);
+        for (int ch = 0; ch < 3; ch++) for (int p : px) fb.put((p >> (16 - 8 * ch)) & 255);
+        for (int i = 0; i < C * C; i++) {  // mask from the 64x64 map, nearest cell
+            int gx = (int) ((cx + (i % C + .5f) * side / C) * N / W), gy = (int) ((cy + (i / C + .5f) * side / C) * N / H);
+            fb.put(gx < N && gy < N && b.cells[gy * N + gx] ? 255f : 0f);
+        }
+        fb.rewind();
+        try (OnnxTensor t = OnnxTensor.createTensor(env, fb, new long[]{1, 4, C, C});
+             OrtSession.Result r = casterModel.run(Collections.singletonMap("crop", t))) {
+            float[] out = new float[ShadowLogic.KINDS.length];
+            ((OnnxTensor) r.get(0)).getFloatBuffer().get(out);
+            return out;
+        }
+    }
+
     float[] infer(Bitmap src) throws Exception {
         Bitmap b = Bitmap.createScaledBitmap(src, S, S, true);
         int[] px = new int[S * S]; b.getPixels(px, 0, S, 0, 0, S, S);

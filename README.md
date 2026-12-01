@@ -15,14 +15,15 @@ nothing next to it moves**, which is the signature of someone out of sight.
   <img src="docs/live.jpg" width="200" alt="Live mode: shadows tinted blue, status pill on top">
   <img src="docs/photo_caster_visible.jpg" width="200" alt="Photo mode: umbrella and its shadow, every shadow has a visible caster">
   <img src="docs/photo_caster_hidden.jpg" width="200" alt="Photo mode: same shadow with the umbrella cropped out, flagged as having no visible caster">
-  <img src="docs/photo_report.jpg" width="200" alt="Photo report: caster out of view 63%, guesses of what the caster may be">
+  <img src="docs/photo_report.jpg" width="200" alt="Photo report: caster out of view 63%, caster model says Other object 69%">
+  <img src="docs/photo_person.jpg" width="200" alt="A girl painted out of a photo: her shadows are classified as Person 96%">
 </p>
-<p align="center"><sub>Live mode · umbrella in view: caster found · umbrella cropped out: shadow flagged · the full report</sub></p>
+<p align="center"><sub>Live mode · umbrella in view: caster found · umbrella cropped out: shadow flagged · report: "Other object" · girl painted out: her shadow reads "Person"</sub></p>
 
 | Mode | What it does |
 |------|--------------|
 | **Live** | Back camera, real time. Shadows are tinted blue. When a shadow moves and no caster is in view, the pill turns coral and reads *"Hidden mover"*. |
-| **Photo** | Upload an image. You get every shadow region, the chance that its caster is cut off or covered, and a ranked guess of what the caster may be (person, vehicle, small object/animal, pole/structure). |
+| **Photo** | Upload an image. You get every shadow region, the chance that its caster is cut off or covered, and what the caster probably is (person, vehicle, bike/motorbike, animal, pole/sign, other object), from a second model that reads the shadow alone. |
 
 ## How it works
 
@@ -45,6 +46,13 @@ Cast & Attached dataset marks every cast shadow and the object casting it. Durin
 cropped so that a shadow stays while its caster is cut away, and some get the caster covered by a patch copied from
 elsewhere in the photo (the pedestrian-behind-a-car case). Those shadows are labelled "caster out of frame". A caster
 counts as visible when its part touching the shadow is visible, so a tree cut off at the top still owns its shadow.
+
+**Photo: what cast it.** A second small model of its own (MobileNetV3-small, 1.5 M params, `train/caster.py`) looks at a
+crop around one shadow plus its mask and names the caster. No dataset labels shadows by caster, so the labels are
+built: `train/pseudo.py` runs a COCO Mask R-CNN over the ~11k training photos on the PC (training time only, never
+shipped). Every shadow touching exactly one kind of detected object gets that class, and is stored twice: as
+photographed, and with the object painted out. That gives 17,764 real samples. A quarter of each batch is synthetic
+shadows cast from 100k COCO object outlines, the only source of pole/sign examples.
 
 **Live: motion.** A visible walker changes pixels next to the shadow too, and camera shake changes everything. Only a
 shadow whose caster is out of view changes on its own. A parked car next to the shadow doesn't stop the alert: the car
@@ -69,6 +77,16 @@ covered the same way as in training. 324 of them have their caster cut off or co
 | Learned map 3, cut-off 0.80 | 62 % | 2 % |
 | Learned map 3, cut-off 0.75 (used in the app) | 68 % | 3 % |
 
+**What cast it?** 141 real shadows from unseen Cast & Attached test photos, labelled by hand (not by the detector):
+
+| Input | Right first guess | Right within two guesses |
+|---|---|---|
+| Caster still in the photo | 76 % | 87 % |
+| Caster painted out (the hidden case) | 65 % | 84 % |
+
+Per class (caster painted out): vehicle 90 %, other object 69 %, person 58 %, animal 48 %, bike 40 % (5 samples), pole/sign
+0 % (4 samples). A synthetic-only version of this model scored 30 % on the same test.
+
 ## Datasets
 
 | Priority | Dataset | Used for |
@@ -77,6 +95,7 @@ covered the same way as in training. 324 of them have their caster cut off or co
 | 2 | [CVSD](https://hizuka590.github.io/CVSD) (196 clips) | complex shadows, every 8th frame |
 | 3 | [Cast & Attached](https://shilin21.github.io/attached_detection/) (1,166 train images) | cast-vs-attached, caster object, caster out of frame |
 | 4 | [SBU](https://www3.cs.stonybrook.edu/~minhhoai/projects/shadow.html) (4k images) | generalisation |
+| – | [COCO 2017](https://cocodataset.org) annotations | object outlines for synthetic shadows; detector labels for real ones |
 
 Cast & Attached masks leave scene shadows unlabelled, so those images only train maps 1–3. The other datasets only
 train map 0. Validation uses the datasets' own held-out test clips (SBU-Test, ViSha test, CVSD test).
@@ -88,6 +107,9 @@ Download them into `data/sbu`, `data/visha`, `data/cvsd`, `data/castattached` (a
 ```powershell
 pip install torch timm opencv-python onnx
 python train/train.py --epochs 25          # ~30 min on an RTX 3050, writes app/assets/shadow.onnx
+python train/caster.py prep                # COCO outlines (needs data/coco/annotations)
+python train/pseudo.py                     # ~80 min: real shadows labelled by what touches them
+EPOCHS=12 python train/caster.py train     # ~15 min, writes app/assets/caster.onnx
 # data on a HDD? set SHADOW_CACHE to a folder on an SSD first
 powershell -ExecutionPolicy Bypass -File app/build.ps1   # writes app/ShadowWatch.apk
 adb install -r app/ShadowWatch.apk
@@ -108,6 +130,7 @@ Keep that key, because updates must be signed with it. Use `-Emulator` to also p
 
 - Photo mode still misses about a third of hidden casters. One example: a dress-stand shadow on a wall, cropped so
   only a few hooks of the stand remain, scores just below the cut-off.
-- The caster-type guess comes from the shadow's shape and size, so treat it as a hint. Low light stretches shadows.
+- The caster-type guess is right about two times in three when the caster is hidden. Pole/sign is weak: it learned
+  only from synthetic poles. The training labels come from a detector, so its mistakes are in there too.
 - The motion check assumes the phone is roughly still. Hand-held use works because whole-frame motion suppresses alerts, but it also hides real ones.
 - The 64×64 output grid misses very small shadows (under ~0.3 % of the frame).

@@ -14,7 +14,8 @@ public final class ShadowLogic {
     static final int RING = 3;                 // cells around a blob whose motion tells a visible caster
     static final int DIFF = 14;                // grey-level change (0..255) that counts as motion
 
-    public static final String[] KINDS = {"Person", "Vehicle", "Small object / animal", "Pole / structure"};
+    /** Classes of the caster model (train/caster.py KINDS), same order. */
+    public static final String[] KINDS = {"Person", "Vehicle", "Bike / motorbike", "Animal", "Pole / sign", "Other object"};
 
     public static final class Blob {
         public int id, area, minX, minY, maxX, maxY;
@@ -22,7 +23,7 @@ public final class ShadowLogic {
         public float moveIn = -1;   // share of blob cells that changed since last frame (-1 = no previous frame)
         public float moveOut = -1;  // same for the non-shadow ring around it
         public float hidden;        // 0..1 chance the caster is out of view (cut off or covered)
-        public float[] kind = new float[4];
+        public float[] kind;        // caster class probabilities, filled by the caster model (photo mode)
         public boolean[] cells;
         /** Moves while its surroundings stay still. A static car beside it is then cover, not its caster. */
         public boolean hiddenMover() { return moveIn > .15f && moveOut >= 0 && moveOut < .06f && cast > .4f; }
@@ -31,9 +32,8 @@ public final class ShadowLogic {
     /**
      * prob: 4*N*N floats, channels shadow / cast / caster-object / caster-out-of-frame.
      * gray, prevGray: N*N grey levels 0..255 of this and the previous frame, or null for a single photo.
-     * aspect: source width / height, so shape guesses are not fooled by the square model input.
      */
-    public static List<Blob> analyse(float[] prob, int[] gray, int[] prevGray, float aspect) {
+    public static List<Blob> analyse(float[] prob, int[] gray, int[] prevGray) {
         int nn = N * N;
         boolean[] sh = new boolean[nn];
         for (int i = 0; i < nn; i++) sh[i] = prob[i] > .5f;
@@ -58,7 +58,6 @@ public final class ShadowLogic {
             motion(b, sh, gray, prevGray);
             b.hidden = calibrate(orphan / b.area);
             if (b.hiddenMover()) b.hidden = Math.max(b.hidden, b.cast);
-            b.kind = shape(b, aspect);
             out.add(b);
         }
         out.sort((a, c) -> Float.compare(c.hidden, a.hidden));
@@ -92,32 +91,6 @@ public final class ShadowLogic {
             }
         return false;
     }
-
-    /** Shape-based guess at the caster. shortcut: hand-tuned from shadow geometry; train a classifier on SOBA pairs to do better. */
-    static float[] shape(Blob b, float aspect) {
-        double sx = 0, sy = 0, n = b.area;
-        for (int p = 0; p < N * N; p++) if (b.cells[p]) { sx += (p % N) * aspect; sy += p / N; }
-        double mx = sx / n, my = sy / n, xx = 0, yy = 0, xy = 0;
-        for (int p = 0; p < N * N; p++) if (b.cells[p]) {
-            double dx = (p % N) * aspect - mx, dy = p / N - my; xx += dx * dx; yy += dy * dy; xy += dx * dy;
-        }
-        double t = (xx + yy) / 2, d = Math.sqrt(Math.max(0, t * t - (xx * yy - xy * xy)));
-        double elong = Math.sqrt((t + d) / Math.max(t - d, 1e-6));          // long axis / short axis
-        double size = n / (N * N);                                            // share of the frame
-        double fill = n / ((b.maxX - b.minX + 1.0) * (b.maxY - b.minY + 1.0)); // how solid the box is
-        double[] s = {
-            bump(elong, 3.2, 1.4) * bump(size, .06, .08),                  // person: long, mid-size, thin
-            bump(elong, 1.8, .8) * bump(size, .18, .15) * (.5 + fill),     // vehicle: blocky and big
-            bump(elong, 1.5, 1.0) * bump(size, .015, .02),                 // small object / animal
-            Math.max(bump(elong, 8, 3), bump(size, .45, .2))               // pole, wall, tree
-        };
-        double sum = 1e-9; for (double v : s) sum += v;
-        float[] r = new float[4];
-        for (int i = 0; i < 4; i++) r[i] = (float) (s[i] / sum);
-        return r;
-    }
-
-    static double bump(double v, double mu, double sd) { double z = (v - mu) / sd; return Math.exp(-.5 * z * z) + .02; }
 
     /** Live alert needs a hidden mover in 3 of the last 5 frames, so one noisy frame does not fire it. */
     public static final class Debounce {
