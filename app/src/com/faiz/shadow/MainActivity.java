@@ -128,7 +128,8 @@ public class MainActivity extends Activity {
     }
 
     void pill(String s, int bg) {
-        for (TextView t : new TextView[]{status, verdict}) { t.setText(s); t.setBackground(round(bg, dp(22))); t.setTextColor(bg == CARD ? TEXT : BG); }
+        TextView t = live ? status : verdict; // each page has its own, so Live updates never leak into Photo
+        t.setText(s); t.setBackground(round(bg, dp(22))); t.setTextColor(bg == CARD ? TEXT : BG);
     }
 
     // ---------- live camera ----------
@@ -250,7 +251,7 @@ public class MainActivity extends Activity {
             TextView h = text("  Caster out of view", 16, TEXT); head.addView(h, new LinearLayout.LayoutParams(0, -2, 1));
             head.addView(text(pct(b.hidden), 22, b.hidden > .5f ? CORAL : TEXT));
             card.addView(head);
-            TextView sub = text("Cast shadow " + pct(b.cast) + "  ·  caster seen " + pct(b.caster), 13, DIM); sub.setPadding(0, dp(6), 0, dp(12));
+            TextView sub = text("Cast shadow " + pct(b.cast) + "  ·  " + (b.hidden > .5f ? "caster cut off or covered" : "caster in view"), 13, DIM); sub.setPadding(0, dp(6), 0, dp(12));
             card.addView(sub);
             card.addView(text("If hidden, it may be", 13, DIM));
             Integer[] order = {0, 1, 2, 3};
@@ -294,7 +295,7 @@ public class MainActivity extends Activity {
         fb.rewind();
         try (OnnxTensor t = OnnxTensor.createTensor(env, fb, new long[]{1, 3, S, S});
              OrtSession.Result r = session.run(Collections.singletonMap("img", t))) {
-            float[] out = new float[3 * N * N];
+            float[] out = new float[4 * N * N];
             ((OnnxTensor) r.get(0)).getFloatBuffer().get(out);
             return out;
         }

@@ -5,13 +5,13 @@ import java.util.List;
 
 /**
  * Turns the model's 64x64 maps into findings. Plain Java so tools/LogicTest.java can run it on a PC.
- * Idea: a cast shadow should touch the thing casting it. A cast shadow with no visible caster next to it,
- * and (live) one that moves while nothing around it moves, points at someone hidden behind cover.
+ * Photo: the model's own "caster out of frame" channel says whether a cast shadow's caster is cut away or covered.
+ * Live: a shadow that moves while nothing around it moves points at someone hidden behind cover.
  */
 public final class ShadowLogic {
     public static final int N = 64;            // model output grid
     static final float MIN_AREA = 12;          // ~0.3% of the frame; smaller blobs are noise
-    static final int RING = 3;                 // cells around a blob where its caster should be
+    static final int RING = 3;                 // cells around a blob whose motion tells a visible caster
     static final int DIFF = 14;                // grey-level change (0..255) that counts as motion
 
     public static final String[] KINDS = {"Person", "Vehicle", "Small object / animal", "Pole / structure"};
@@ -19,10 +19,9 @@ public final class ShadowLogic {
     public static final class Blob {
         public int id, area, minX, minY, maxX, maxY;
         public float cast;          // mean cast-shadow probability over the blob
-        public float caster;        // strongest caster-object probability in the ring around it
         public float moveIn = -1;   // share of blob cells that changed since last frame (-1 = no previous frame)
         public float moveOut = -1;  // same for the non-shadow ring around it
-        public float hidden;        // 0..1 chance the caster is out of view
+        public float hidden;        // 0..1 chance the caster is out of view (cut off or covered)
         public float[] kind = new float[4];
         public boolean[] cells;
         /** Moves while its surroundings stay still. A static car beside it is then cover, not its caster. */
@@ -30,7 +29,7 @@ public final class ShadowLogic {
     }
 
     /**
-     * prob: 3*N*N floats, channels shadow / cast / caster-object.
+     * prob: 4*N*N floats, channels shadow / cast / caster-object / caster-out-of-frame.
      * gray, prevGray: N*N grey levels 0..255 of this and the previous frame, or null for a single photo.
      * aspect: source width / height, so shape guesses are not fooled by the square model input.
      */
@@ -46,19 +45,18 @@ public final class ShadowLogic {
             Blob b = new Blob(); b.id = out.size() + 1; b.cells = new boolean[nn];
             b.minX = b.minY = N; b.maxX = b.maxY = -1;
             int qh = 0, qt = 0; queue[qt++] = s; label[s] = b.id;
-            float cast = 0;
+            float cast = 0, orphan = 0;
             while (qh < qt) {
                 int p = queue[qh++], x = p % N, y = p / N;
-                b.cells[p] = true; b.area++; cast += prob[nn + p];
+                b.cells[p] = true; b.area++; cast += prob[nn + p]; orphan += prob[3 * nn + p];
                 b.minX = Math.min(b.minX, x); b.maxX = Math.max(b.maxX, x); b.minY = Math.min(b.minY, y); b.maxY = Math.max(b.maxY, y);
                 int[] nb = {x > 0 ? p - 1 : -1, x < N - 1 ? p + 1 : -1, y > 0 ? p - N : -1, y < N - 1 ? p + N : -1};
                 for (int q : nb) if (q >= 0 && sh[q] && label[q] == 0) { label[q] = b.id; queue[qt++] = q; }
             }
             if (b.area < MIN_AREA) continue;
             b.cast = cast / b.area;
-            ring(b, prob, sh, gray, prevGray);
-            // Photo: caster seen next to the shadow -> not hidden. Attached shadows (low cast) sit on visible objects anyway.
-            b.hidden = b.cast * (1 - b.caster);
+            motion(b, sh, gray, prevGray);
+            b.hidden = calibrate(orphan / b.area);
             if (b.hiddenMover()) b.hidden = Math.max(b.hidden, b.cast);
             b.kind = shape(b, aspect);
             out.add(b);
@@ -67,17 +65,23 @@ public final class ShadowLogic {
         return out;
     }
 
-    static void ring(Blob b, float[] prob, boolean[] sh, int[] g, int[] pg) {
-        int nn = N * N, ringN = 0, ringMove = 0, inMove = 0;
+    /**
+     * Training up-weighted the rare caster-out-of-frame class, so raw 0.5 over-fires (15% false alarms on test crops).
+     * Raw 0.75 catches 68% of hidden casters at 3% false alarms (train/evaluate.py); map it to the app's 50% line.
+     */
+    static float calibrate(float v) { return v < .75f ? v / .75f * .5f : .5f + (v - .75f) / .25f * .5f; }
+
+    static void motion(Blob b, boolean[] sh, int[] g, int[] pg) {
+        if (pg == null) return;
+        int ringN = 0, ringMove = 0, inMove = 0;
         for (int y = Math.max(0, b.minY - RING); y <= Math.min(N - 1, b.maxY + RING); y++)
             for (int x = Math.max(0, b.minX - RING); x <= Math.min(N - 1, b.maxX + RING); x++) {
                 int p = y * N + x;
-                if (b.cells[p]) { if (pg != null && Math.abs(g[p] - pg[p]) > DIFF) inMove++; continue; }
-                if (!near(b, x, y)) continue;
-                b.caster = Math.max(b.caster, prob[2 * nn + p]);
-                if (pg != null && !sh[p]) { ringN++; if (Math.abs(g[p] - pg[p]) > DIFF) ringMove++; }
+                if (b.cells[p]) { if (Math.abs(g[p] - pg[p]) > DIFF) inMove++; continue; }
+                if (sh[p] || !near(b, x, y)) continue;
+                ringN++; if (Math.abs(g[p] - pg[p]) > DIFF) ringMove++;
             }
-        if (pg != null) { b.moveIn = inMove / (float) b.area; b.moveOut = ringN == 0 ? 0 : ringMove / (float) ringN; }
+        b.moveIn = inMove / (float) b.area; b.moveOut = ringN == 0 ? 0 : ringMove / (float) ringN;
     }
 
     static boolean near(Blob b, int x, int y) {

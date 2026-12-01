@@ -1,36 +1,73 @@
-# Shadow Watch: hidden people from their shadows
+<p align="center">
+  <img src="docs/logo.png" width="128" alt="Shadow Watch logo">
+</p>
+
+<h1 align="center">Shadow Watch</h1>
+
+<p align="center"><b>Find hidden people and objects from their shadows.</b><br>
+Android app · on-device model · <a href="https://github.com/faizdevx/Shadow_Object_detection/releases/latest">download the APK</a></p>
 
 A pedestrian behind a parked car is invisible, but their shadow often falls onto the visible road.
-Shadow Watch finds **shadows with no object attached**. On live video it flags a **shadow that moves while
-nothing next to it moves**, which is the signature of someone out of view.
+Shadow Watch finds **shadows whose caster is not in view**. On live video it flags a **shadow that moves while
+nothing next to it moves**, which is the signature of someone out of sight.
 
-It is an Android app with two modes:
+<p align="center">
+  <img src="docs/live.jpg" width="200" alt="Live mode: shadows tinted blue, status pill on top">
+  <img src="docs/photo_caster_visible.jpg" width="200" alt="Photo mode: umbrella and its shadow, every shadow has a visible caster">
+  <img src="docs/photo_caster_hidden.jpg" width="200" alt="Photo mode: same shadow with the umbrella cropped out, flagged as having no visible caster">
+  <img src="docs/photo_report.jpg" width="200" alt="Photo report: caster out of view 63%, guesses of what the caster may be">
+</p>
+<p align="center"><sub>Live mode · umbrella in view: caster found · umbrella cropped out: shadow flagged · the full report</sub></p>
 
 | Mode | What it does |
 |------|--------------|
 | **Live** | Back camera, real time. Shadows are tinted blue. When a shadow moves and no caster is in view, the pill turns coral and reads *"Hidden mover"*. |
-| **Photo** | Upload an image. You get every shadow region, the chance that its caster is out of view, and a ranked guess of what the caster may be (person, vehicle, small object/animal, pole/structure). |
+| **Photo** | Upload an image. You get every shadow region, the chance that its caster is cut off or covered, and a ranked guess of what the caster may be (person, vehicle, small object/animal, pole/structure). |
 
 ## How it works
 
 ```
-camera frame ─► MobileNetV3 + FPN (ONNX, on-device) ─► 3 maps at 64×64
+camera frame ─► MobileNetV3 + FPN (ONNX, on-device) ─► 4 maps at 64×64
                                                         0 shadow
                                                         1 cast shadow (vs attached)
                                                         2 caster object
+                                                        3 caster out of frame (cut off or covered)
            └─► grey 64×64, diffed with the previous frame
 ShadowLogic: shadow blobs → for each blob
-    caster   = strongest caster-object prob in a 3-cell ring around it
     moveIn   = share of blob cells that changed since the last frame
-    moveOut  = share of the ring (non-shadow) that changed
+    moveOut  = share of the ring (non-shadow cells next to it) that changed
     Live:  hidden mover ⇔ cast > 0.4, moveIn > 15 %, moveOut < 6 %   (3 of the last 5 frames)
-    Photo: hidden = cast × (1 − caster)
+    Photo: hidden = mean of map 3 over the blob
 ```
 
-`moveOut` is the key trick. A visible walker changes pixels next to the shadow too, and camera shake changes
-everything. Only a shadow whose caster is out of view changes on its own. In Live mode the caster channel does not
-veto the alert, because the parked car hiding the pedestrian sits right next to the shadow and would look like its
-caster. The car is still, though, and the shadow moves.
+**Photo: learned caster matching.** The model learns directly whether a shadow's caster is in the frame. The
+Cast & Attached dataset marks every cast shadow and the object casting it. During training, half of those images are
+cropped so that a shadow stays while its caster is cut away, and some get the caster covered by a patch copied from
+elsewhere in the photo (the pedestrian-behind-a-car case). Those shadows are labelled "caster out of frame". A caster
+counts as visible when its part touching the shadow is visible, so a tree cut off at the top still owns its shadow.
+
+**Live: motion.** A visible walker changes pixels next to the shadow too, and camera shake changes everything. Only a
+shadow whose caster is out of view changes on its own. A parked car next to the shadow doesn't stop the alert: the car
+is still, while the shadow moves.
+
+## Results
+
+Held-out test splits (`python train/evaluate.py`; 256×256 input, 64×64 output, 3.1 M params):
+
+| Shadow detection | BER ↓ |
+|---|---|
+| SBU test | 4.40 |
+| ViSha test | 6.94 |
+| CVSD test | 18.07 |
+
+**Is the caster in view?** The test uses 2,398 cast shadows from unseen Cast & Attached test images, cropped and
+covered the same way as in training. 324 of them have their caster cut off or covered.
+
+| Method | Hidden casters caught | False alarms |
+|---|---|---|
+| Old rule: "anything object-like within 3 cells?" | 49 % | 2 % |
+| Learned map 3, cut-off 0.80 | 62 % | 2 % |
+| Learned map 3, cut-off 0.75 (used in the app) | 68 % | 3 % |
 
 ## Datasets
 
@@ -38,20 +75,11 @@ caster. The car is still, though, and the shadow moves.
 |---|---|---|
 | 1 | [ViSha](https://erasernut.github.io/ViSha.html) (120 videos) | moving shadows, every 4th frame |
 | 2 | [CVSD](https://hizuka590.github.io/CVSD) (196 clips) | complex shadows, every 8th frame |
-| 3 | [Cast & Attached](https://shilin21.github.io/attached_detection/) (1,166 train images) | cast-vs-attached and caster-object channels |
+| 3 | [Cast & Attached](https://shilin21.github.io/attached_detection/) (1,166 train images) | cast-vs-attached, caster object, caster out of frame |
 | 4 | [SBU](https://www3.cs.stonybrook.edu/~minhhoai/projects/shadow.html) (4k images) | generalisation |
 
-Cast & Attached masks leave scene shadows unlabelled, so those images only train channels 1–2. The other
-datasets only train channel 0. Validation uses the datasets' own held-out test clips (SBU-Test, ViSha test, CVSD test).
-
-Results on held-out test splits (`python train/evaluate.py`, 64×64 output, 256×256 input, 3.1 M params):
-
-| | BER ↓ |
-|---|---|
-| SBU test | 4.49 |
-| ViSha test | 6.98 |
-| CVSD test | 18.22 |
-| Cast/Attached test: cast-shadow IoU 0.59, caster-object IoU 0.73 | |
+Cast & Attached masks leave scene shadows unlabelled, so those images only train maps 1–3. The other datasets only
+train map 0. Validation uses the datasets' own held-out test clips (SBU-Test, ViSha test, CVSD test).
 
 Download them into `data/sbu`, `data/visha`, `data/cvsd`, `data/castattached` (any depth; `train/train.py` globs for them).
 
@@ -59,7 +87,7 @@ Download them into `data/sbu`, `data/visha`, `data/cvsd`, `data/castattached` (a
 
 ```powershell
 pip install torch timm opencv-python onnx
-python train/train.py --epochs 25          # ~25 min on an RTX 3050, writes app/assets/shadow.onnx
+python train/train.py --epochs 25          # ~30 min on an RTX 3050, writes app/assets/shadow.onnx
 # data on a HDD? set SHADOW_CACHE to a folder on an SSD first
 powershell -ExecutionPolicy Bypass -File app/build.ps1   # writes app/ShadowWatch.apk
 adb install -r app/ShadowWatch.apk
@@ -78,8 +106,8 @@ Keep that key, because updates must be signed with it. Use `-Emulator` to also p
 
 ## Limits
 
-- In a single photo, a shadow thrown some distance from its caster (on a wall behind an object, for example)
-  can read as "caster out of view", because the caster must sit within ~3 cells (5 % of the frame) of the shadow.
+- Photo mode still misses about a third of hidden casters. One example: a dress-stand shadow on a wall, cropped so
+  only a few hooks of the stand remain, scores just below the cut-off.
 - The caster-type guess comes from the shadow's shape and size, so treat it as a hint. Low light stretches shadows.
 - The motion check assumes the phone is roughly still. Hand-held use works because whole-frame motion suppresses alerts, but it also hides real ones.
 - The 64×64 output grid misses very small shadows (under ~0.3 % of the frame).
