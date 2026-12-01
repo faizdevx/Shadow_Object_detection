@@ -1,0 +1,9 @@
+data/
+deps/
+app/build/
+app/keys/
+app/*.apk
+app/*.idsig
+train/*.pt
+__pycache__/
+train/train.log
