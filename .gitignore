@@ -7,3 +7,4 @@ app/*.idsig
 train/*.pt
 __pycache__/
 train/train.log
+build/
