@@ -12,13 +12,19 @@ Shadow Watch finds **shadows whose caster is not in view**. On live video it fla
 nothing next to it moves**, which is the signature of someone out of sight.
 
 <p align="center">
-  <img src="docs/live.jpg" width="200" alt="Live mode: shadows tinted blue, status pill on top">
-  <img src="docs/photo_caster_visible.jpg" width="200" alt="Photo mode: umbrella and its shadow, every shadow has a visible caster">
-  <img src="docs/photo_caster_hidden.jpg" width="200" alt="Photo mode: same shadow with the umbrella cropped out, flagged as having no visible caster">
-  <img src="docs/photo_report.jpg" width="200" alt="Photo report: caster out of view 63%, caster model says Other object 69%">
-  <img src="docs/photo_person.jpg" width="200" alt="A girl painted out of a photo: her shadows are classified as Person 96%">
+  <img src="docs/live.jpg" width="190" alt="Live mode: camera view with shadows tinted blue and a status pill">
+  <img src="docs/photo_start.jpg" width="190" alt="Photo mode start screen with a Choose photo button">
+  <img src="docs/photo_caster_visible.jpg" width="190" alt="Umbrella and its shadow: every shadow has a visible caster">
+  <img src="docs/photo_caster_hidden.jpg" width="190" alt="Same shadow with the umbrella cropped out: Shadow A has no visible caster">
 </p>
-<p align="center"><sub>Live mode · umbrella in view: caster found · umbrella cropped out: shadow flagged · report: "Other object" · girl painted out: her shadow reads "Person"</sub></p>
+<p align="center"><sub>Live mode · Photo mode · umbrella in view: caster found · umbrella cropped out: shadow flagged in coral</sub></p>
+
+<p align="center">
+  <img src="docs/photo_report.jpg" width="190" alt="Report for the hidden umbrella: caster out of view 63%, Other object 69%">
+  <img src="docs/photo_person.jpg" width="190" alt="A girl painted out of a photo, her shadows on the path marked A to D">
+  <img src="docs/photo_person_report.jpg" width="190" alt="Report for her shadows: Person 72% and Person 98%">
+</p>
+<p align="center"><sub>Hidden umbrella's report: "Other object" 69% · girl painted out of the photo · her shadows read "Person" 72% and 98%</sub></p>
 
 | Mode | What it does |
 |------|--------------|
