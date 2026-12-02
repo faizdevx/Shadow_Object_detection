@@ -138,27 +138,39 @@ class DS(torch.utils.data.Dataset):
 
 
 class Net(nn.Module):
-    """MobileNetV3-small on RGB + shadow mask, 0..255 in, class logits out."""
+    """EfficientNet-B0 on RGB + shadow mask, 0..255 in, class logits out."""
     def __init__(s, pretrained=True):
         super().__init__()
-        s.m = timm.create_model('mobilenetv3_small_100', pretrained=pretrained, num_classes=len(KINDS), in_chans=4)
+        s.m = timm.create_model('efficientnet_b0', pretrained=pretrained, num_classes=len(KINDS), in_chans=4, drop_path_rate=.1)
         s.register_buffer('mean', torch.tensor([123.7, 116.3, 103.5, 127.5]).view(1, 4, 1, 1))
         s.register_buffer('std', torch.tensor([58.4, 57.1, 57.4, 127.5]).view(1, 4, 1, 1))
     def forward(s, x): return s.m((x - s.mean) / s.std)
 
 
-class RealDS(torch.utils.data.Dataset):
-    """Real shadow crops from train/pseudo.py (RGB + mask, P x P)."""
-    def __init__(s, x, y, train): s.x, s.y, s.train = x, y, train
-    def __len__(s): return len(s.x)
-    def __getitem__(s, i):
-        x = s.x[i].astype(np.float32)
-        if s.train:
-            if random.random() < .5: x = x[:, ::-1]
-            c = random.randint(int(P * .8), P); oy, ox = random.randint(0, P - c), random.randint(0, P - c)
-            x = cv2.resize(np.ascontiguousarray(x[oy:oy + c, ox:ox + c]), (P, P)); x[..., 3] = (x[..., 3] > 127) * 255.
-            x[..., :3] = np.clip(x[..., :3] * random.uniform(.7, 1.3) + random.uniform(-20, 20), 0, 255)
-        return torch.from_numpy(np.ascontiguousarray(x)).permute(2, 0, 1), int(s.y[i])
+class Flip(nn.Module):
+    """Log of the probabilities averaged over the crop and its mirror image; this is what ships."""
+    def __init__(s, net): super().__init__(); s.net = net
+    def forward(s, x): return ((s.net(x).softmax(1) + s.net(x.flip(3)).softmax(1)) / 2).log()
+
+
+def aug(x):
+    """Random turn, scale, shift, mirror, colour, grey, blur and a blanked box, on the GPU. x: B x P x P x 4 uint8."""
+    B, d = len(x), x.device; x = x.permute(0, 3, 1, 2).float(); rnd = lambda *n: torch.rand(*n, device=d)
+    sc = rnd(B) * .45 + .7; an = (rnd(B) - .5) * .7; fl = (rnd(B) < .5) * 2. - 1
+    t = (rnd(B, 2) * 2 - 1) * (1 - sc).clamp(min=0)[:, None]
+    th = torch.stack([torch.stack([sc * an.cos() * fl, -sc * an.sin(), t[:, 0]], 1),
+                      torch.stack([sc * an.sin() * fl, sc * an.cos(), t[:, 1]], 1)], 1)
+    x = F.grid_sample(x, F.affine_grid(th, x.shape, align_corners=False), padding_mode='reflection', align_corners=False)
+    x[:, 3] = (x[:, 3] > 127) * 255.
+    c = x[:, :3] * (rnd(B, 1, 1, 1) * .6 + .7) + rnd(B, 1, 1, 1) * 40 - 20
+    c = c * (1 + .25 * (rnd(B, 3, 1, 1) - .5))
+    c = torch.where(rnd(B, 1, 1, 1) < .2, c.mean(1, keepdim=True).expand_as(c), c)
+    c = torch.where(rnd(B, 1, 1, 1) < .25, F.avg_pool2d(F.avg_pool2d(c, 3, 1, 1), 3, 1, 1), c)
+    x[:, :3] = c.clamp(0, 255)
+    for i in range(0, B, 3):
+        h = random.randint(15, 50); y, q = random.randint(0, P - h), random.randint(0, P - h)
+        x[i, :3, y:y + h, q:q + h] = x[i, :3].mean((1, 2), keepdim=True); x[i, 3, y:y + h, q:q + h] = 0
+    return x
 
 
 def backgrounds():
@@ -209,7 +221,7 @@ if __name__ == '__main__':
     if sys.argv[1] == 'real':  # python train/caster.py real <items.json> <labels.py>
         import importlib.util, glob
         sp = importlib.util.spec_from_file_location('lab', sys.argv[3]); lab = importlib.util.module_from_spec(sp); sp.loader.exec_module(lab)
-        net = Net(False); net.load_state_dict(torch.load('train/caster.pt')); net.eval()
+        net = Net(False); net.load_state_dict(torch.load('train/caster.pt')); net = Flip(net).eval()
         base = os.path.dirname(glob.glob('data/castattached/**/Three_test_data.csv', recursive=True)[0])
         real_test(net, json.load(open(sys.argv[2])), lab.L, base); sys.exit()
     d = np.load(NPZ, allow_pickle=True); sils, cls, val = d['sils'], d['cls'], d['val']
@@ -226,42 +238,44 @@ if __name__ == '__main__':
                 row.append(im)
             rows.append(np.hstack(row))
         cv2.imwrite(sys.argv[2], cv2.cvtColor(np.vstack(rows), cv2.COLOR_RGB2BGR)); sys.exit()
-    # real shadows labelled by train/pseudo.py; 10% of their photos held out. Synthetic ones stay at ~25% of draws:
-    # they are the only Pole / sign examples, and mixing all classes keeps "looks synthetic" from meaning "pole".
-    r = np.load(REAL); rx, ry, rs = r['x'], r['y'], r['src']
-    hold = np.isin(rs, np.random.RandomState(0).choice(np.unique(rs), len(np.unique(rs)) // 10, replace=False))
-    real_tr = RealDS(rx[~hold], ry[~hold], True)
-    syn = DS(sils, split(False), bgs[nb:], len(real_tr) // 3)
+    # Real shadows labelled by train/pseudo.py; a seventh of the photos (whole clips for video, so near-identical frames
+    # never land on both sides) is held out. Synthetic ones stay at 25% of draws: they are the only Pole / sign
+    # examples, and mixing all classes keeps "looks synthetic" from meaning "pole".
+    from train import pairs
+    ps = pairs('data'); r = np.load(REAL); rx, ry = r['x'], r['y']
+    video = lambda p: 'visha' in p or 'cvsd' in p
+    grp = np.array([os.path.dirname(ps[i][0]) if video(ps[i][0]) else str(i) for i in r['src']])
+    u = np.unique(grp); hold = np.isin(grp, np.random.RandomState(0).choice(u, len(u) // 7, replace=False))
+    hidden = np.arange(len(rx)) % 2 == 1  # pseudo.py stores as photographed, then painted out
+    sx, sy = [], []
+    for x, y in torch.utils.data.DataLoader(DS(sils, split(False), bgs, 9000), 50, num_workers=6):
+        sx.append(x.byte().permute(0, 2, 3, 1).numpy()); sy.append(y.numpy())
+    sx, sy = np.concatenate(sx), np.concatenate(sy)
     cnt = np.bincount(ry[~hold], minlength=len(KINDS)).astype(float)
-    w = np.concatenate([.75 / np.maximum(cnt[ry[~hold]], 1) / (cnt > 0).sum(), np.full(len(syn), .25 / len(syn))])
-    sampler = torch.utils.data.WeightedRandomSampler(w, 40000)
-    tl = torch.utils.data.DataLoader(torch.utils.data.ConcatDataset([real_tr, syn]), 64, sampler=sampler, num_workers=6,
-                                     persistent_workers=True, drop_last=True)
-    vl = torch.utils.data.DataLoader(RealDS(rx[hold], ry[hold], False), 64, num_workers=0)
-    print('real train', len(real_tr), 'real val', int(hold.sum()), 'per class', cnt.astype(int).tolist(), flush=True)
-    net = Net().cuda(); ep = int(os.environ.get('EPOCHS', 12))
-    opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-4)
-    sch = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=ep * len(tl))
+    w = torch.from_numpy(np.concatenate([.75 / np.maximum(cnt[ry[~hold]], 1) / (cnt > 0).sum(), np.full(len(sy), .25 / len(sy))]))
+    tx = torch.from_numpy(np.concatenate([rx[~hold], sx])).cuda(); ty = torch.from_numpy(np.concatenate([ry[~hold], sy])).cuda()
+    keep = hold & hidden; vx, vy = torch.from_numpy(rx[keep]), ry[keep]
+    print('train', int((~hold).sum()), 'val', int(keep.sum()), 'per class', cnt.astype(int).tolist(), flush=True)
+    net = Net().cuda(); ema = timm.utils.ModelEmaV2(net, .998); ep = int(os.environ.get('EPOCHS', 16)); n = 40000 // 64
+    opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=.02)
+    sch = torch.optim.lr_scheduler.OneCycleLR(opt, 1e-3, total_steps=ep * n); scaler = torch.amp.GradScaler('cuda')
     best = 0
     for e in range(ep):
-        net.train()
-        for x, y in tl:
-            x, y = x.cuda(), y.cuda()
-            with torch.autocast('cuda', torch.float16): l = F.cross_entropy(net(x), y, label_smoothing=.05)
-            opt.zero_grad(); l.backward(); opt.step(); sch.step()
-        net.eval(); cm = np.zeros((len(KINDS),) * 2, int)
-        with torch.no_grad():
-            for x, y in vl:
-                p = net(x.cuda()).argmax(1).cpu()
-                for a, b in zip(y, p): cm[a, b] += 1
-        acc = np.mean([cm[k, k] / cm[k].sum() for k in range(len(KINDS)) if cm[k].sum()])  # balanced accuracy
-        print(f'epoch {e} loss {l.item():.3f} val balanced acc {acc:.3f} per class {np.round(cm.diagonal() / cm.sum(1), 2)}', flush=True)
-        if acc > best: best = acc; torch.save(net.state_dict(), 'train/caster.pt')
-    net.load_state_dict(torch.load('train/caster.pt')); net.cpu().eval()
+        net.train(); idx = torch.multinomial(w, n * 64, True).cuda()
+        for i in range(n):
+            j = idx[i * 64:i * 64 + 64]
+            with torch.autocast('cuda', torch.float16): l = F.cross_entropy(net(aug(tx[j])), ty[j], label_smoothing=.1)
+            opt.zero_grad(); scaler.scale(l).backward(); scaler.step(opt); scaler.update(); sch.step(); ema.update(net)
+        m = Flip(ema.module).eval()
+        with torch.no_grad(): p = np.concatenate([m(b.cuda().permute(0, 3, 1, 2).float()).argmax(1).cpu().numpy() for b in vx.split(128)])
+        acc, bal = (p == vy).mean(), np.mean([(p[vy == k] == k).mean() for k in range(len(KINDS)) if (vy == k).any()])
+        print(f'epoch {e} loss {l.item():.3f} hidden val acc {acc:.3f} balanced {bal:.3f}', flush=True)
+        if acc + bal > best: best = acc + bal; torch.save(ema.module.state_dict(), 'train/caster.pt')
+    net.load_state_dict(torch.load('train/caster.pt')); net = Flip(net.cpu()).eval()
     # input: 1x4x112x112 (RGB 0..255 + shadow mask 0/255), output: 1x6 probabilities
     torch.onnx.export(nn.Sequential(net, nn.Softmax(1)), torch.zeros(1, 4, P, P), 'app/assets/caster.onnx',
                       input_names=['crop'], output_names=['prob'], opset_version=17, dynamo=False)
-    print('best val balanced acc', round(best, 3), '-> app/assets/caster.onnx')
+    print('-> app/assets/caster.onnx')
     if len(sys.argv) > 3:  # hand-labelled real test: python train/caster.py train <items.json> <labels.py>
         import importlib.util, glob
         sp = importlib.util.spec_from_file_location('lab', sys.argv[3]); lab = importlib.util.module_from_spec(sp); sp.loader.exec_module(lab)

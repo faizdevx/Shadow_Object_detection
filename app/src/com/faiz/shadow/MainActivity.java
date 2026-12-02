@@ -512,10 +512,11 @@ public class MainActivity extends Activity implements SensorEventListener {
             card.addView(head);
             TextView sub = text("Cast shadow " + pct(b.cast) + "  ·  " + (b.hidden > .5f ? "caster cut off or covered" : "caster in view"), 13, DIM); sub.setPadding(0, dp(6), 0, dp(12));
             card.addView(sub);
-            card.addView(text("If hidden, it may be", 13, DIM));
             Integer[] order = new Integer[ShadowLogic.KINDS.length];
             for (int k = 0; k < order.length; k++) order[k] = k;
             Arrays.sort(order, (x, y) -> Float.compare(b.kind[y], b.kind[x]));
+            // below .5 the first guess was right only 38% of the time on held-out shadows, above it 73%
+            card.addView(text(b.kind[order[0]] < .5f ? "Not sure what casts it. It may be" : "Most likely cast by", 13, DIM));
             for (int k : Arrays.copyOf(order, 4)) card.addView(bar(ShadowLogic.KINDS[k], b.kind[k], b.hidden > .5f ? CORAL : BLUE));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(12);
             results.addView(card, lp);

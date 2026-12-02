@@ -84,7 +84,7 @@ How well it measures: on synthetic data in `LogicTest`, a 1.7 m caster comes bac
 | File size | 12.3 MB | 3.6 MB |
 | One frame, PC, 1 thread | 11.5 ms | 9.3 ms |
 
-Not timed on a real phone yet. The caster model stays full size: INT8 cut it from 65 % to 43 % right.
+Not timed on a real phone yet. The caster model stays full size: INT8 cut the earlier version from 65 % to 43 % right.
 
 ## Driving test
 
@@ -131,7 +131,7 @@ cropped so that a shadow stays while its caster is cut away, and some get the ca
 elsewhere in the photo (the pedestrian-behind-a-car case). Those shadows are labelled "caster out of frame". A caster
 counts as visible when its part touching the shadow is visible, so a tree cut off at the top still owns its shadow.
 
-**Photo: what cast it.** A second small model of its own (MobileNetV3-small, 1.5 M params, `train/caster.py`) looks at a
+**Photo: what cast it.** A second small model of its own (EfficientNet-B0, 4 M params, `train/caster.py`) looks at a
 crop around one shadow plus its mask and names the caster. No dataset labels shadows by caster, so the labels are
 built: `train/pseudo.py` runs a COCO Mask R-CNN over the ~11k training photos on the PC (training time only, never
 shipped). Every shadow touching exactly one kind of detected object gets that class, and is stored twice: as
@@ -165,10 +165,10 @@ covered the same way as in training. 324 of them have their caster cut off or co
 
 | Input | Right first guess | Right within two guesses |
 |---|---|---|
-| Caster still in the photo | 76 % | 87 % |
-| Caster painted out (the hidden case) | 65 % | 84 % |
+| Caster still in the photo | 83 % (was 76 %) | 90 % (was 87 %) |
+| Caster painted out (the hidden case) | 73 % (was 65 %) | 89 % (was 84 %) |
 
-Per class (caster painted out): vehicle 90 %, other object 69 %, person 58 %, animal 48 %, bike 40 % (5 samples), pole/sign
+Per class (caster painted out): vehicle 100 %, person 71 %, other object 69 %, animal 68 %, bike 40 % (5 samples), pole/sign
 0 % (4 samples). A synthetic-only version of this model scored 30 % on the same test.
 
 ## Datasets
@@ -193,7 +193,7 @@ pip install torch timm opencv-python onnx
 python train/train.py --epochs 25          # ~30 min on an RTX 3050, writes app/assets/shadow.onnx
 python train/caster.py prep                # COCO outlines (needs data/coco/annotations)
 python train/pseudo.py                     # ~80 min: real shadows labelled by what touches them
-EPOCHS=12 python train/caster.py train     # ~15 min, writes app/assets/caster.onnx
+python train/caster.py train               # ~20 min, writes app/assets/caster.onnx
 # data on a HDD? set SHADOW_CACHE to a folder on an SSD first
 powershell -ExecutionPolicy Bypass -File app/build.ps1   # writes app/ShadowWatch.apk
 adb install -r app/ShadowWatch.apk
@@ -222,7 +222,9 @@ A desk lamp is not the sun, so ignore the map's heights in this test.
 - Distances and heights scale with the camera height: set it wrong by 20% and both are 20% off.
 - Photo mode still misses about a third of hidden casters. One example: a dress-stand shadow on a wall, cropped so
   only a few hooks of the stand remain, scores just below the cut-off.
-- The caster-type guess is right about two times in three when the caster is hidden. Pole/sign is weak: it learned
+- The report screenshots above are from 1.3. With the 1.5 model the cropped umbrella is wrongly read as
+  "Vehicle" (54 %, "Other object" 30 %); 1.3 said "Other object". The girl's shadow still reads "Person" (80 %).
+- The caster-type guess is right about three times in four when the caster is hidden. Pole/sign is weak: it learned
   only from synthetic poles. The training labels come from a detector, so its mistakes are in there too.
 - The motion check assumes the phone is roughly still. Hand-held use works because whole-frame motion suppresses alerts, but it also hides real ones.
 - The 64×64 output grid misses very small shadows (under ~0.3 % of the frame).
