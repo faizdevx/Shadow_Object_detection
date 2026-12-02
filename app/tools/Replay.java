@@ -64,27 +64,38 @@ public class Replay {
                     }
                     shadows.add(String.format(Locale.US, "{\"cam\":\"%s\",\"mover\":%b,\"hidden\":%b,\"points\":[%s]}", name, mover, b.hidden > .5f, pts));
                     double[] e = ego(v, s.cx, s.cy);
-                    centres.add(new double[]{ex + e[0] * cy - e[1] * sy, ey + e[0] * sy + e[1] * cy}); hidden.add(mover);
+                    centres.add(new double[]{ex + e[0] * cy - e[1] * sy, ey + e[0] * sy + e[1] * cy});
+                    hidden.add(q == null && (mover || b.hidden > .5f));  // caster not in view, by motion or by the model
                 }
                 alert |= debounce.computeIfAbsent(name, k -> new ShadowLogic.Debounce()).push(hit);
             }
             double[] wx = new double[centres.size()], wy = new double[centres.size()]; boolean[] wh = new boolean[centres.size()];
             for (int k = 0; k < wx.length; k++) { wx[k] = centres.get(k)[0]; wy[k] = centres.get(k)[1]; wh[k] = hidden.get(k); }
             StringBuilder tracks = new StringBuilder();
+            boolean trackAlert = false;
             for (Tracker.Track tr : tracker.update(t / 1_000_000, wx, wy, wh)) {
                 if (!tr.confirmed()) continue;
+                boolean walker = hiddenWalker(tr);
+                trackAlert |= walker;
                 double dx = tr.x - ex, dy = tr.y - ey;
                 double fx = dx * cy + dy * sy, ly = -dx * sy + dy * cy, vf = tr.vx * cy + tr.vy * sy, vl = -tr.vx * sy + tr.vy * cy;
                 double cross = Tracker.crossTime(tr, ex, ey, Math.PI / 2 - yaw, 1.0);
                 // same convention as the phone's stream: x to the right, y ahead
                 tracks.append(tracks.length() == 0 ? "" : ",").append(String.format(Locale.US,
-                        "{\"id\":%d,\"x\":%.2f,\"y\":%.2f,\"vx\":%.2f,\"vy\":%.2f,\"hidden\":%b,\"cross_s\":%s}",
-                        tr.id, -ly, fx, -vl, vf, tr.hidden, Double.isNaN(cross) ? "null" : String.format(Locale.US, "%.2f", cross)));
+                        "{\"id\":%d,\"x\":%.2f,\"y\":%.2f,\"vx\":%.2f,\"vy\":%.2f,\"hidden\":%b,\"walker\":%b,\"cross_s\":%s}",
+                        tr.id, -ly, fx, -vl, vf, tr.hidden, walker, Double.isNaN(cross) ? "null" : String.format(Locale.US, "%.2f", cross)));
             }
-            out.println(String.format(Locale.US, "{\"t\":%d,\"source\":\"av2\",\"alert\":%b,\"quiet\":[%s],\"shadows\":[%s],\"tracks\":[%s]}",
-                    t, alert, String.join(",", quiet), String.join(",", shadows), tracks));
+            out.println(String.format(Locale.US, "{\"t\":%d,\"source\":\"av2\",\"alert\":%b,\"track_alert\":%b,\"quiet\":[%s],\"shadows\":[%s],\"tracks\":[%s]}",
+                    t, alert, trackAlert, String.join(",", quiet), String.join(",", shadows), tracks));
         }
     }
+
+    /**
+     * Experiment, not in the app: a shadow without a visible caster moving at 0.4-4 m/s for 0.8 s or more. On Argoverse 2
+     * it warned about 0 of 68 hidden people and every one of its 21 alarms was false: shadow outlines flicker, and the
+     * flicker looks like movement.
+     */
+    static boolean hiddenWalker(Tracker.Track t) { return t.hits >= 8 && t.hidden && t.speed() >= .4 && t.speed() <= 4; }
 
     /** Camera ground coordinates (x right, y ahead) -> vehicle frame (x forward, y left). */
     static double[] ego(double[] v, double x, double y) {

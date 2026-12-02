@@ -385,7 +385,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                     String near = !shownMarks.isEmpty() && shownMarks.get(0).hidden
                             ? " \u00b7 " + Math.max(1, Math.round(shownMarks.get(0).spot.distance)) + " m" : "";
                     if (quiet != null) pill("Can't help here: " + quiet.toLowerCase(Locale.US), CARD);
-                    else if (alert) pill(!Double.isNaN(cross)
+                    else if (alert) pill(cross == 0 ? "Hidden mover" + near + " · in your path" : !Double.isNaN(cross)
                             ? String.format(Locale.US, "Hidden mover%s \u00b7 crosses your path in ~%.1f s", near, cross)
                             : "Hidden mover" + (near.isEmpty() ? " \u2014 a shadow moves with no one in view" : near), CORAL);
                     else if (blobs.isEmpty()) pill("No shadows in view", CARD);

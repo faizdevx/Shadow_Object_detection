@@ -11,24 +11,34 @@ A pedestrian behind a parked car is invisible, but their shadow often falls onto
 Shadow Watch finds **shadows whose caster is not in view**. On live video it flags a **shadow that moves while
 nothing next to it moves**, which is the signature of someone out of sight.
 
-<p align="center">
-  <img src="docs/live.jpg" width="190" alt="Live mode: camera view with shadows tinted blue and a status pill">
-  <img src="docs/photo_start.jpg" width="190" alt="Photo mode start screen with a Choose photo button">
-  <img src="docs/photo_caster_visible.jpg" width="190" alt="Umbrella and its shadow: every shadow has a visible caster">
-  <img src="docs/photo_caster_hidden.jpg" width="190" alt="Same shadow with the umbrella cropped out: Shadow A has no visible caster">
-</p>
-<p align="center"><sub>Live mode · Photo mode · umbrella in view: caster found · umbrella cropped out: shadow flagged in coral</sub></p>
+> **Research project, not a safety device.** On real driving footage it did not warn about any of 68 hidden people
+> ([results](#driving-test)). It is meant for a phone held still, close to the scene.
 
 <p align="center">
-  <img src="docs/photo_report.jpg" width="190" alt="Report for the hidden umbrella: caster out of view 63%, Other object 69%">
-  <img src="docs/photo_person.jpg" width="190" alt="A girl painted out of a photo, her shadows on the path marked A to D">
-  <img src="docs/photo_person_report.jpg" width="190" alt="Report for her shadows: Person 72% and Person 98%">
+  <img src="docs/live.jpg" width="190" alt="Live mode: camera view, shadows tinted blue, ground map in the corner with ms per frame">
+  <img src="docs/quiet.jpg" width="190" alt="A photo that is too dark: the app says it can't trust these shadows">
+  <img src="docs/live_int8.jpg" width="190" alt="Live mode running the smaller INT8 model">
+  <img src="docs/stream.jpg" width="190" alt="Dialog to stream detections to a computer">
 </p>
-<p align="center"><sub>Hidden umbrella's report: "Other object" 69% · girl painted out of the photo · her shadows read "Person" 72% and 98%</sub></p>
+<p align="center"><sub>Live mode with the ground map · says so when shadows can't be trusted · smaller, rougher INT8 model · stream to a computer</sub></p>
+
+<p align="center">
+  <img src="docs/photo_caster_visible.jpg" width="190" alt="Umbrella and its shadow: every shadow has a visible caster">
+  <img src="docs/photo_caster_hidden.jpg" width="190" alt="Same shadow with the umbrella cropped out: Shadow A has no visible caster">
+  <img src="docs/photo_report.jpg" width="190" alt="Map and report for the hidden umbrella: caster out of view 63%, Other object 69%">
+  <img src="docs/photo_start.jpg" width="190" alt="Photo mode start screen with a Choose photo button">
+</p>
+<p align="center"><sub>Umbrella in view · umbrella cropped out · its map and report: "Other object" 69% · start screen</sub></p>
+
+<p align="center">
+  <img src="docs/photo_person.jpg" width="190" alt="A girl painted out of a photo, her shadows marked and placed on the map">
+  <img src="docs/photo_person_report.jpg" width="190" alt="Report for those shadows: Person 96% and 72%, but caster in view">
+</p>
+<p align="center"><sub>Girl painted out of the photo: the app reads her shadows as "Person", but wrongly says her caster is in view</sub></p>
 
 | Mode | What it does |
 |------|--------------|
-| **Live** | Back camera, real time. Shadows are tinted blue. When a shadow moves and no caster is in view, the pill turns coral and reads *"Hidden mover"*. |
+| **Live** | Back camera, real time. Shadows are tinted blue. When a shadow moves and no caster is in view, the pill turns coral and reads *"Hidden mover"*, with when it will cross your path if it is heading there. |
 | **Photo** | Upload an image. You get every shadow region, the chance that its caster is cut off or covered, and what the caster probably is (person, vehicle, bike/motorbike, animal, pole/sign, other object), from a second model that reads the shadow alone. |
 
 ## Top-down view: where and how tall
@@ -53,6 +63,49 @@ The location permission is optional and only used to compute the sun's position,
 
 How well it measures: on synthetic data in `LogicTest`, a 1.7 m caster comes back within 0.3 m and its foot within
 0.35 m. **It has not been checked against measured objects in the real world.**
+
+## Live mode extras
+
+- **Tracking.** Shadows are followed on the ground map in a compass-fixed frame, so turning the phone does not count as
+  movement. Arrows show where each will be in one second. After a hidden-mover alert, the app estimates when it enters
+  the 2 m wide path straight ahead. This is tested on simulated walkers only.
+- **Staying quiet.** Alerts stop, with the reason shown, when the scene is too dark, the sun is down and the scene dim,
+  the ground is full of glare, or shadows are too soft (cloud). Thresholds are set by hand. Wet roads are caught only
+  when they glare, and headlight shadows are not recognised.
+- **Speed.** The map shows milliseconds per frame. Long-press the status text to switch to the INT8 model.
+- **Streaming.** Long-press the map to send tracks to a computer as JSON. [ros2/](ros2/README.md) turns them into ROS 2
+  messages. Off by default; it is the only thing the internet permission is used for.
+
+| Shadow model (`bench/quantize.py`) | Full | INT8 |
+|---|---|---|
+| Error, SBU / ViSha / CVSD (every 4th test image) | 4.4 / 6.9 / 18.0 | 4.8 / 8.5 / 19.6 |
+| File size | 12.3 MB | 3.6 MB |
+| One frame, PC, 1 thread | 11.5 ms | 9.3 ms |
+
+Not timed on a real phone yet. The caster model stays full size: INT8 cut it from 65 % to 43 % right.
+
+## Driving test
+
+`bench/av2_bench.py` replays [Argoverse 2](https://www.argoverse.org/av2.html) driving footage through the app's own
+code, with three front cameras merged onto one ground map (`app/tools/Replay.java`). It looks at 68 moments when a person
+came out from behind a vehicle, plus 34 stretches where nobody did: 5.5 minutes in all.
+
+| Alert | Warned before they appeared | False alarms |
+|---|---|---|
+| Pixel change (in the app) | **0 of 68** | 3 of 3 alerts (0.5 per minute) |
+| Ground tracking (tried, not in the app) | **0 of 68** | 21 of 21 alerts (3.8 per minute) |
+
+Why (`bench/why.py`):
+- **Too far away.** Hidden people were typically 23 m off, where a shadow is a few cells of the 64×64 grid. Some shadow was
+  found within 2 m of 33 of them, against 29 at the mirror-image spot where nobody was. That is close to chance.
+- **The camera moves.** The pixel-change test needs a still camera. On a car everything changes.
+- **Outlines flicker**, and on the ground map flicker looks like movement. That sank the tracking alert.
+
+"Hidden" is worked out from labelled 3D boxes, not from a person checking each image, and not every scene is sunny. The
+next step is a sharper shadow model trained on driving footage. Moving-camera alerts come after that.
+
+**Drone views** were tried with VisDrone. From above, the shadow model mistook trees and dark roofs for shadows, so the
+labels were unusable and no overhead model was trained.
 
 ## How it works
 
@@ -142,6 +195,8 @@ EPOCHS=12 python train/caster.py train     # ~15 min, writes app/assets/caster.o
 # data on a HDD? set SHADOW_CACHE to a folder on an SSD first
 powershell -ExecutionPolicy Bypass -File app/build.ps1   # writes app/ShadowWatch.apk
 adb install -r app/ShadowWatch.apk
+python bench/quantize.py                   # INT8 shadow model and comparison
+python bench/av2_bench.py meta             # then: events, frames (~3 GB), run, score
 ```
 
 `build.ps1` needs no Gradle, only Android SDK build-tools 34, platform 34 and JDK 17. It downloads the ONNX
@@ -159,6 +214,7 @@ A desk lamp is not the sun, so ignore the map's heights in this test.
 
 ## Limits
 
+- Not for use from a moving vehicle: see the driving test.
 - The map assumes flat ground. A shadow on a wall or slope lands in the wrong place.
 - Heights need real sunlight, with the sun at least 8° up, and a working compass. Indoors they mean nothing.
 - Distances and heights scale with the camera height: set it wrong by 20% and both are 20% off.
