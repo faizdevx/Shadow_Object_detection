@@ -54,7 +54,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     OrtEnvironment env; volatile OrtSession session; OrtSession casterModel, shadowFp32, shadowInt8;
-    FrameLayout livePage; ScrollView photoPage; TextureView preview; ImageView overlay, photo;
+    FrameLayout livePage; ScrollView photoPage, guide; TextureView preview; ImageView overlay, photo;
     TextView status, verdict, tabLive, tabPhoto; LinearLayout results;
     CameraDevice camera; boolean live = true, running; int[] prevGray;
     final ShadowLogic.Debounce debounce = new ShadowLogic.Debounce();
@@ -141,8 +141,59 @@ public class MainActivity extends Activity implements SensorEventListener {
         FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         tp.bottomMargin = dp(32);
         root.addView(tabs, tp);
+        TextView help = tab("Guide"); tabs.addView(help); help.setOnClickListener(v -> guide(true));
+        guide = guideView(); guide.setVisibility(View.GONE); root.addView(guide, match());
         mode(true);
+        if (!getSharedPreferences("shadow", MODE_PRIVATE).getBoolean("guideSeen", false)) guide(true);
         return root;
+    }
+
+    void guide(boolean show) {
+        guide.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) { guide.scrollTo(0, 0); stopCamera(); return; }
+        getSharedPreferences("shadow", MODE_PRIVATE).edit().putBoolean("guideSeen", true).apply();
+        startCamera();  // does nothing in Photo; on first launch this is when the camera permission is asked
+    }
+
+    @Override public void onBackPressed() { if (guide.getVisibility() == View.VISIBLE) guide(false); else super.onBackPressed(); }
+
+    ScrollView guideView() {
+        ScrollView page = new ScrollView(this); page.setBackgroundColor(BG); page.setClickable(true);
+        LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL); col.setPadding(dp(16), dp(36), dp(16), dp(40));
+        col.addView(text("How to use", 28, TEXT));
+        TextView intro = text("Shadow Watch finds shadows whose owner you can't see, like someone standing around a corner.", 15, DIM);
+        intro.setPadding(0, dp(6), 0, dp(4)); col.addView(intro);
+        step(col, "1", BLUE, "Find sunlight", "Go outside when the sun makes sharp shadows on flat ground.");
+        step(col, "2", BLUE, "Open Live and hold still", "Point at the ground a few metres ahead and keep the phone steady. Moving the phone hides real movement and can cause false alerts.");
+        step(col, "3", BLUE, "Set your camera height", "Tap the small map until \"cam\" matches how high you hold the phone. Chest height is about 1.4 m.");
+        step(col, "4", BLUE, "Or check a photo", "Open Photo and choose a picture. The bars show what each hidden thing may be.");
+        TextView means = text("What you see", 20, TEXT); means.setPadding(0, dp(24), 0, 0); col.addView(means);
+        step(col, "", BLUE, "Blue", "A normal shadow. Its owner is in view.");
+        step(col, "", CORAL, "Coral", "The owner is cut off or hidden.");
+        step(col, "!", CORAL, "\"Hidden mover\"", "A shadow is moving but nothing next to it is. It also says how soon it may cross in front of you.");
+        step(col, "○", CARD, "Map", "You are the dot at the bottom. A ring is where the owner stands, dashed if hidden. An arrow shows where a shadow will be in 1 second.");
+        step(col, "?", CARD, "\"Can't help here\"", "Too dark, too much glare, or no clear sun. Try another angle or a sunnier place.");
+        TextView safe = text("Not a safety device. It misses people and makes mistakes. Never rely on it in traffic.", 14, CORAL);
+        safe.setPadding(dp(4), dp(20), dp(4), 0); col.addView(safe);
+        TextView more = text("Extras: hold the map to stream to a computer. Hold the message at the top to switch to the smaller model. Photos never leave your phone.", 13, DIM);
+        more.setPadding(dp(4), dp(12), dp(4), 0); col.addView(more);
+        TextView ok = text("Got it", 15, BG); ok.setGravity(Gravity.CENTER); ok.setPadding(0, dp(14), 0, dp(14));
+        ok.setBackground(round(TEXT, dp(24))); ok.setOnClickListener(v -> guide(false));
+        LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(-1, -2); op.topMargin = dp(20); col.addView(ok, op);
+        page.addView(col);
+        return page;
+    }
+
+    void step(LinearLayout into, String mark, int color, String title, String body) {
+        LinearLayout row = new LinearLayout(this); row.setBackground(round(CARD, dp(18))); row.setPadding(dp(16), dp(14), dp(16), dp(14));
+        TextView m = text(mark, 15, color == CARD ? TEXT : BG); m.setGravity(Gravity.CENTER);
+        m.setBackground(round(color == CARD ? 0xFF24272E : color, dp(14)));
+        row.addView(m, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        LinearLayout words = new LinearLayout(this); words.setOrientation(LinearLayout.VERTICAL); words.setPadding(dp(14), 0, 0, 0);
+        words.addView(text(title, 16, TEXT));
+        TextView b = text(body, 14, DIM); b.setPadding(0, dp(3), 0, 0); words.addView(b);
+        row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(10); into.addView(row, lp);
     }
 
     void mode(boolean toLive) {
@@ -176,7 +227,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     // ---------- live camera ----------
     void startCamera() {
-        if (!live || camera != null || !preview.isAvailable()) return;
+        if (!live || camera != null || !preview.isAvailable() || guide.getVisibility() == View.VISIBLE) return;
         if (!askedPermissions && (!granted(Manifest.permission.CAMERA) || !granted(Manifest.permission.ACCESS_COARSE_LOCATION))) {
             askedPermissions = true;  // location is optional: it only gives the sun's position
             requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.ACCESS_COARSE_LOCATION}, 0); return;

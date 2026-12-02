@@ -33,13 +33,15 @@ nothing next to it moves**, which is the signature of someone out of sight.
 <p align="center">
   <img src="docs/photo_person.jpg" width="190" alt="A girl painted out of a photo, her shadows marked and placed on the map">
   <img src="docs/photo_person_report.jpg" width="190" alt="Report for those shadows: Person 96% and 72%, but caster in view">
+  <img src="docs/guide.jpg" width="190" alt="In-app guide: four steps to use the app and what the colours mean">
 </p>
-<p align="center"><sub>Girl painted out of the photo: the app reads her shadows as "Person", but wrongly says her caster is in view</sub></p>
+<p align="center"><sub>Girl painted out of the photo: the app reads her shadows as "Person", but wrongly says her caster is in view · the in-app guide</sub></p>
 
 | Mode | What it does |
 |------|--------------|
 | **Live** | Back camera, real time. Shadows are tinted blue. When a shadow moves and no caster is in view, the pill turns coral and reads *"Hidden mover"*, with when it will cross your path if it is heading there. |
 | **Photo** | Upload an image. You get every shadow region, the chance that its caster is cut off or covered, and what the caster probably is (person, vehicle, bike/motorbike, animal, pole/sign, other object), from a second model that reads the shadow alone. |
+| **Guide** | Opens on first launch: how to use the app and what the colours, map and messages mean. |
 
 ## Top-down view: where and how tall
 
