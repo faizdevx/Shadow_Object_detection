@@ -5,7 +5,7 @@
 <h1 align="center">Shadow Watch</h1>
 
 <p align="center"><b>Find hidden people and objects from their shadows.</b><br>
-Android app · on-device model · <a href="https://github.com/faizdevx/Shadow_Object_detection/releases/latest">download the APK</a></p>
+Android app · on-device model · <a href="https://github.com/faizdevx/Shadow_Object_detection/releases/latest">download the APK</a> · <a href="https://faizdevx.github.io/Shadow_Object_detection/walkthrough.html">how it was built, step by step</a></p>
 
 A pedestrian behind a parked car is invisible, but their shadow often falls onto the visible road.
 Shadow Watch finds **shadows whose caster is not in view**. On live video it flags a **shadow that moves while

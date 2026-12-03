@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="logo.png">
+<title>How Shadow Watch Was Built</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+img{max-width:100%}
+/* Layout: one reading column; a left contents list on wide screens. Colours are the app's own: shadow blue and alert coral on asphalt. */
+:root{--bg:#f3f5f8;--panel:#fff;--fg:#1a2230;--dim:#566176;--line:#d5dbe5;--blue:#2f62cf;--coral:#c8402a;--soft:#e6ecf8;--softc:#fae5e0;
+--head:"Space Grotesk","Segoe UI",sans-serif;--body:Inter,"Segoe UI",system-ui,sans-serif;--mono:"JetBrains Mono",Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1117;--panel:#171c25;--fg:#e8ebf1;--dim:#9aa5b8;--line:#2a3240;--blue:#82a9ff;--coral:#ff8069;--soft:#1b2740;--softc:#38201c;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1117;--panel:#171c25;--fg:#e8ebf1;--dim:#9aa5b8;--line:#2a3240;--blue:#82a9ff;--coral:#ff8069;--soft:#1b2740;--softc:#38201c;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:17px/1.65 var(--body);padding-block:2.5rem 5rem;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1080px;margin:0 auto;display:grid;gap:3rem;grid-template-columns:minmax(0,1fr)}
+main{min-width:0;max-width:720px}
+h1,h2,h3{font-family:var(--head);line-height:1.15;text-wrap:balance;margin:0}
+h1{font-size:clamp(2.2rem,6vw,3.4rem);letter-spacing:-.02em}
+h2{font-size:1.85rem;margin-top:4rem;scroll-margin-top:1rem}
+h3{font-size:1.2rem;margin-top:2.2rem}
+p,ul,ol{margin:1rem 0}li{margin:.35rem 0}ul,ol{padding-left:1.3rem}
+a{color:var(--blue)}a:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.lead{font-size:1.2rem;color:var(--dim);max-width:40ch}
+code{font:500 .86em var(--mono);background:var(--soft);padding:.1em .35em;border-radius:4px;overflow-wrap:anywhere}
+pre{font:400 .84rem/1.6 var(--mono);background:var(--panel);border:1px solid var(--line);padding:1rem;overflow-x:auto;border-radius:6px}
+pre code{background:none;padding:0;overflow-wrap:normal}
+.eq{font:500 1rem/1.7 var(--mono);background:var(--soft);padding:.9rem 1.1rem;border-radius:6px;overflow-x:auto;margin:1rem 0;white-space:pre}
+.tw{overflow-x:auto;margin:1.2rem 0}table{border-collapse:collapse;width:100%;font-size:.94rem;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:.55rem .8rem .55rem 0;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--dim);font-weight:600}
+figure{margin:1.6rem 0}figcaption{color:var(--dim);font-size:.9rem;margin-top:.6rem}
+svg{display:block;width:100%;height:auto}svg text{font-family:var(--body);fill:var(--fg)}
+.shots{display:flex;flex-wrap:wrap;gap:12px}.shots img{width:calc(33.3% - 8px);min-width:0;border-radius:10px;border:1px solid var(--line)}
+.why{background:var(--soft);padding:1rem 1.2rem;border-radius:6px;margin:1.2rem 0}.why.bad{background:var(--softc)}
+.why p{margin:.4rem 0}.why strong:first-child{font-family:var(--head)}
+.step{display:grid;grid-template-columns:7.2rem minmax(0,1fr);gap:1.2rem;padding:1.6rem 0;border-bottom:1px solid var(--line)}
+.step h3{margin:0}.step .when{font:500 .85rem/1.5 var(--mono);color:var(--dim)}.step .ver{display:block;color:var(--coral);font-weight:500}
+.step p{margin:.6rem 0}
+nav{font-size:.92rem}nav b{font-family:var(--head)}nav ol{list-style:none;padding:0;margin:.6rem 0;columns:2 9rem}nav a{color:var(--dim);text-decoration:none}nav a:hover{color:var(--blue);text-decoration:underline}
+.calc{background:var(--panel);border:1px solid var(--line);padding:1.2rem;border-radius:6px}.calc label{display:block;margin:.6rem 0 .1rem;font-size:.95rem}.calc input{width:100%;accent-color:var(--blue)}.calc output{font:700 1.5rem var(--head);color:var(--blue)}
+@media(min-width:1000px){.wrap{grid-template-columns:220px minmax(0,720px)}nav{position:sticky;top:calc(env(safe-area-inset-top,0px) + 2rem);align-self:start}nav ol{columns:1}}
+@media(max-width:560px){.step{grid-template-columns:minmax(0,1fr);gap:.3rem}.shots img{width:calc(50% - 6px)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="Contents"><b>Contents</b><ol>
+<li><a href="#idea">The idea</a></li><li><a href="#short">Two-minute version</a></li><li><a href="#words">Words to know</a></li><li><a href="#history">History, step by step</a></li><li><a href="#flow">What happens to a frame</a></li><li><a href="#ml">The machine learning</a></li><li><a href="#maths">The maths and physics</a></li><li><a href="#data">The data</a></li><li><a href="#files">Every file</a></li><li><a href="#build">From code to phone</a></li><li><a href="#results">Results</a></li><li><a href="#failed">What failed</a></li><li><a href="#try">Rebuild it yourself</a></li></ol></nav>
+<main>
+<h1>How Shadow Watch was built</h1>
+<p class="lead">An Android app that looks for hidden people and objects by their shadows. This is the whole story, from the first idea to version 1.6.</p>
+<figure><svg viewBox="0 0 720 330" role="img" aria-label="Seen from above: a parked car stands between a phone and a person. The sun comes from the left, so the person's shadow falls to the right, past the end of the car, where the phone can see it.">
+<rect x="0" y="40" width="720" height="200" fill="var(--line)" opacity=".5"/>
+<polygon points="310,60 560,82 562,108 310,86" fill="var(--blue)"/>
+<circle cx="302" cy="73" r="17" fill="var(--bg)" stroke="var(--fg)" stroke-width="3" stroke-dasharray="4 4"/>
+<text x="150" y="80" font-size="17">hidden person</text>
+<rect x="215" y="125" width="190" height="84" rx="20" fill="var(--panel)" stroke="var(--fg)" stroke-width="3"/><rect x="250" y="137" width="118" height="60" rx="10" fill="none" stroke="var(--fg)" stroke-width="2"/><text x="268" y="173" font-size="16">parked car</text>
+<circle cx="302" cy="290" r="13" fill="var(--fg)"/><text x="326" y="312" font-size="17">phone</text>
+<line x1="302" y1="277" x2="302" y2="214" stroke="var(--fg)" stroke-width="2" stroke-dasharray="5 5"/><line x1="316" y1="286" x2="548" y2="110" stroke="var(--blue)" stroke-width="2.5"/>
+<text x="460" y="190" font-size="17">sees the shadow</text>
+<circle cx="50" cy="52" r="20" fill="none" stroke="var(--coral)" stroke-width="4"/><line x1="74" y1="54" x2="128" y2="59" stroke="var(--coral)" stroke-width="3"/><text x="34" y="100" font-size="17">sun</text>
+</svg><figcaption>Seen from above. The car hides the person from the phone, but not the far end of their shadow.</figcaption></figure>
+
+<h2 id="idea">The idea</h2>
+<p>A person behind a parked car is invisible. Their shadow often isn't. So the first question was: <strong>can a phone notice a shadow that has no visible owner?</strong></p>
+<p>The person who asked for it set these rules, and they shaped everything that followed:</p>
+<ul><li>It must be a real Android app that uses the live camera.</li><li>It must also accept a photo and say what might be casting each shadow.</li><li>It must be cheap to test: a desk lamp, a toy and a book.</li><li>Later came one more: <strong>use its own models.</strong> No online AI service. Everything runs on the phone.</li><li>Keep the screen simple and write as little code as possible.</li></ul>
+<p>This page uses the word <strong>caster</strong> a lot. It means the thing that makes a shadow.</p>
+
+<h2 id="short">Two-minute version</h2>
+<ol><li><strong>Model 1 finds shadows.</strong> It colours in every shadow and judges whether its caster is in the picture.</li>
+<li><strong>Simple rules watch movement.</strong> If a shadow moves and nothing beside it moves, something hidden may be moving.</li>
+<li><strong>Model 2 names the caster.</strong> It looks at one shadow and says person, vehicle, bike, animal, pole or other.</li>
+<li><strong>Geometry makes a map.</strong> The lens, the phone's tilt and the sun give distance and height in metres.</li></ol>
+<p>Three days of work took the naming from 30% right to 82% right on the same 141 hand-checked hidden shadows.</p>
+<figure><svg viewBox="0 0 720 250" role="img" aria-label="Bar chart of first-guess accuracy on 141 hidden shadows: made-up shadows only 30 percent, version 1.1 65 percent, version 1.5 73 percent, version 1.6 82 percent">
+<g font-size="16"><text x="0" y="40">Made-up shadows only</text><text x="0" y="95">Version 1.1</text><text x="0" y="150">Version 1.5</text><text x="0" y="205">Version 1.6</text>
+<rect x="190" y="20" width="144" height="30" fill="var(--blue)" opacity=".45"/><rect x="190" y="75" width="312" height="30" fill="var(--blue)" opacity=".6"/><rect x="190" y="130" width="350" height="30" fill="var(--blue)" opacity=".78"/><rect x="190" y="185" width="394" height="30" fill="var(--blue)"/>
+<text x="344" y="41">30%</text><text x="512" y="96">65%</text><text x="550" y="151">73%</text><text x="594" y="206">82%</text></g>
+</svg><figcaption>How often the first guess was right with the caster hidden.</figcaption></figure>
+<div class="why bad"><strong>It is not a safety device.</strong><p>On real driving footage it warned about none of 68 hidden people. It works best with the phone held still and close.</p></div>
+
+<h2 id="words">Words to know</h2>
+<div class="tw"><table><tr><th>Word</th><th>Plain meaning</th></tr>
+<tr><td>Model</td><td>A big formula with millions of adjustable numbers, called parameters.</td></tr>
+<tr><td>Training</td><td>Showing the model examples and nudging those numbers until its answers improve.</td></tr>
+<tr><td>Label</td><td>The correct answer attached to an example.</td></tr>
+<tr><td>Dataset</td><td>A collection of examples, usually with labels.</td></tr>
+<tr><td>Test set</td><td>Examples the model never trained on. It's the exam.</td></tr>
+<tr><td>Mask</td><td>A picture that marks which pixels belong to something, such as a shadow.</td></tr>
+<tr><td>Cast shadow</td><td>A shadow thrown onto another surface, like the ground.</td></tr>
+<tr><td>Attached shadow</td><td>The dark side of the object itself.</td></tr>
+<tr><td>ONNX</td><td>A file format for models. ONNX Runtime runs it on the phone.</td></tr></table></div>
+
+<h2 id="history">History, step by step</h2>
+<p>Dates and times come from the project's saved commits, in Indian time, 2026. The reasons come from the requests, code notes and test results.</p>
+
+<div class="step"><div class="when">1 Dec, 12:49<span class="ver">Start</span></div><div><h3>An empty project</h3><p>The first commit held one line. The plan was one small model plus the simplest rules that could work.</p></div></div>
+<div class="step"><div class="when">1 Dec, 15:05<span class="ver">First app</span></div><div><h3>Find shadows, then look for lonely moving ones</h3>
+<p><strong>Choice: a small phone-friendly model.</strong> MobileNetV3 is made for phones. It reads a 256 × 256 picture and gives maps of 64 × 64 squares. Small maps are fast.</p>
+<p><strong>Choice: motion by subtraction.</strong> Compare two frames. If the shadow's squares changed and the squares around it did not, raise an alert.</p>
+<p><strong>Choice: no Gradle.</strong> Gradle is the usual Android build system. A 43-line script did the job instead.</p>
+<p>The app guessed casters with hand-written rules about shape. That part was weak.</p></div></div>
+<div class="step"><div class="when">1 Dec, 16:03<span class="ver">Better matching</span></div><div><h3>"It isn't finding the right caster"</h3>
+<p><strong>Problem.</strong> The old rule asked: is any object within 3 squares of the shadow? It caught 49% of hidden casters.</p>
+<p><strong>Thought.</strong> Don't write the rule. Let the model learn it. Take photos where the caster is known, then cut or cover the caster. Now the correct answer is "hidden".</p>
+<p><strong>Result.</strong> 68% caught with 3% false alarms.</p></div></div>
+<div class="step"><div class="when">1 Dec, 18:39<span class="ver">1.1</span></div><div><h3>Say exactly what the shadow is</h3>
+<p><strong>Problem.</strong> The owner wanted answers as good as a big AI chatbot. Calling one online was considered and rejected: "I want something my own".</p>
+<p><strong>Try 1.</strong> No dataset listed which object makes which shadow type. So shadows were drawn by computer from 100,000 object outlines. Only 30% right on real photos. Made-up shadows were too different.</p>
+<p><strong>Try 2.</strong> Use real photos. A ready-made object detector, used only on the PC, named the object touching each shadow. Then that object was painted out so the new model had to learn from the shadow. 65% right.</p></div></div>
+<div class="step"><div class="when">1 Dec, 19:55<span class="ver">1.2</span></div><div><h3>A map of the ground in metres</h3>
+<p><strong>Thought.</strong> "63% hidden" isn't useful to a robot or a car. Where it is and how tall it is might be. That needs only geometry and the sun, so no new model was trained.</p></div></div>
+<div class="step"><div class="when">2 Dec, 00:47<span class="ver">1.3 work</span></div><div><h3>Follow shadows, know when to stay quiet</h3>
+<p>Added in one night: following shadows over time, a "time until it crosses your path", refusing to alert in bad light, a smaller fast model, a link to robot software (ROS 2) and a new icon.</p></div></div>
+<div class="step"><div class="when">2 Dec, 14:18<span class="ver">1.3</span></div><div><h3>Test on real driving, and report a bad result</h3>
+<p>5.5 minutes of real car footage, 68 people appearing from behind vehicles. <strong>Warnings before they appeared: 0.</strong> The README says this at the top. An extra tracking alert gave 21 false alarms out of 21, so it was left out.</p></div></div>
+<div class="step"><div class="when">2 Dec, 17:46<span class="ver">1.4</span></div><div><h3>A guide inside the app</h3><p>It opens on first launch: four steps, plus what the colours and messages mean. The camera permission is asked only after it closes.</p></div></div>
+<div class="step"><div class="when">2 Dec, 22:25<span class="ver">1.5</span></div><div><h3>More accurate: 65% to 73%</h3>
+<p><strong>Mistake found.</strong> Frames from the same video sat in both the study set and the practice exam. The model had nearly seen the answers. Whole videos were moved to one side.</p>
+<p><strong>Then</strong> four model sizes were compared fairly. EfficientNet-B0 gave the best practice score. The app also learned to say "Not sure" below 50%. Saved, but never released on its own.</p></div></div>
+<div class="step"><div class="when">3 Dec, 14:32<span class="ver">1.6</span></div><div><h3>24,320 more real shadows: 73% to 82%</h3>
+<p>A 6.2 GB dataset, DESOBAv2, pairs objects with their shadows but doesn't name them. A detector named them.</p>
+<p><strong>What went wrong.</strong> The first run took over an hour, then crashed while saving because two things shared a name. It was fixed, tested on 40 photos, and run again.</p>
+<p><strong>What checking by eye found.</strong> Riders were often called "person". Re-checking rescued 862 bike and motorbike shadows. Many "fire hydrants" were street posts, so they became pole examples.</p>
+<p><strong>New exam.</strong> 827 new shadows were viewed and 730 clear ones kept. Exact names were shown only where they were reliable: car, bicycle and bird.</p></div></div>
+<div class="shots" style="margin-top:1.6rem"><img src="live.jpg" alt="Live mode with shadows tinted blue and a small ground map"><img src="photo_caster_hidden.jpg" alt="Umbrella shadow with the umbrella cropped out, marked as hidden"><img src="topdown.jpg" alt="Top-down map of a shadow with a dashed ring for the hidden caster"></div>
+<p><small>Live mode, a hidden caster, and the ground map. These screens are from earlier versions.</small></p>
+
+<h2 id="flow">What happens to one frame</h2>
+<pre><code>camera picture
+  → shrink to 256 × 256
+  → MODEL 1 → four 64 × 64 maps
+       0  is it a shadow?
+       1  is it a cast shadow?
+       2  is it an object that casts a shadow?
+       3  is this shadow's caster out of view?
+  → join touching squares into blobs
+  → LIVE:  did it move alone?  → alert + map
+  → PHOTO: crop each shadow    → MODEL 2 → name</code></pre>
+<p><strong>Joining squares into blobs</strong> uses flood fill, like the paint-bucket tool. Start at one shadow square, add its four neighbours, and repeat. Blobs under 12 squares are thrown away as noise.</p>
+<p><strong>Live alert rule.</strong> All of these must be true in 3 of the last 5 frames:</p>
+<ul><li>At least 15% of the shadow's squares changed.</li><li>Less than 6% of the ring around it changed.</li><li>The model is more than 40% sure it's a cast shadow.</li></ul>
+<div class="why"><strong>Why the ring?</strong><p>A visible walker changes the squares next to their shadow. A shaking phone changes everything. A shadow changing by itself is the odd case worth an alert.</p></div>
+
+<h2 id="ml">The machine learning</h2>
+<h3>Model 1: the shadow finder</h3>
+<p>It has 3.1 million parameters and two halves. The <strong>encoder</strong> (MobileNetV3) shrinks the picture and picks out patterns, from edges up to shapes. It started with knowledge from everyday photos, which saves a lot of training. The <strong>decoder</strong> (a feature pyramid) mixes the coarse "what" with the fine "where".</p>
+<p>It trained for 25 rounds in about 30 minutes on an RTX 3050 graphics card with 4 GB of memory.</p>
+<p><strong>The score it tries to lower</strong> is called the loss. For each square, with guess <code>p</code> and answer <code>y</code> (0 or 1):</p>
+<div class="eq">loss = −[ y·log(p) + (1 − y)·log(1 − p) ]</div>
+<p>A confident wrong guess costs a lot. Shadows are rarer than ground, so mistakes on the rare side are made to count more. Otherwise "no shadow anywhere" would look like a good answer.</p>
+<p><strong>Three tricks that mattered:</strong></p>
+<ul><li><strong>Ignore missing answers.</strong> Some datasets label only shadows, others also label casters. Each teaches only the maps it has answers for.</li><li><strong>Make hidden casters.</strong> Crop the caster out, or cover it with a patch from elsewhere in the same photo.</li><li><strong>Change the light.</strong> Random brightness and mirror images teach it not to depend on one look.</li></ul>
+<h3>Model 2: the namer</h3>
+<p>Input: a 112 × 112 colour crop, plus a fourth layer marking the shadow. It is EfficientNet-B0, with about 4 million parameters.</p>
+<p><strong>13 exact names that add up to 6 broad ones.</strong> Turn the model's raw scores into chances with softmax, then add:</p>
+<div class="eq">chance(name) = e^score(name) / sum of e^score over all names
+chance(Vehicle) = chance(Car) + chance(Truck / bus)</div>
+<p>This let old data with only broad labels train the same model as new data with exact labels. If a photo says only "vehicle", the model just needs the car and truck chances to add up high.</p>
+<p><strong>How 1.6 was trained:</strong></p>
+<div class="tw"><table><tr><th>Tool</th><th>What it does</th></tr>
+<tr><td>Mixing</td><td>40% earlier real shadows, 45% DESOBAv2, 15% computer-drawn.</td></tr>
+<tr><td>Balancing</td><td>Rare names are picked more often. There were 11,567 people but 93 poles.</td></tr>
+<tr><td>Augmentation</td><td>Random turn, zoom, mirror, colour, blur and a blanked box, so it can't memorise.</td></tr>
+<tr><td>Label smoothing</td><td>Aim for 90% sure instead of 100%, so it's less over-confident.</td></tr>
+<tr><td>Dropout, drop path</td><td>Switch off random parts while training, so no single part does all the work.</td></tr>
+<tr><td>AdamW, one-cycle</td><td>The nudging method. The step size rises, then falls.</td></tr>
+<tr><td>Moving average</td><td>Keep a smoothed copy of the parameters. It's usually steadier.</td></tr>
+<tr><td>Stop in time</td><td>14 rounds. In a 20-round run, scores got worse near the end.</td></tr>
+<tr><td>Mirror vote</td><td>On the phone, read the crop and its mirror image and average them.</td></tr></table></div>
+<div class="why"><strong>Is the detector cheating?</strong><p>The detector only helped label training photos on the PC. It isn't in the app, and the app's models were trained in this project. The encoders did start from public, general-purpose weights.</p></div>
+
+<h2 id="maths">The maths and physics</h2>
+<h3>Height from the sun</h3>
+<p>The sun, the top of the object and the tip of the shadow make a right triangle.</p>
+<figure><svg viewBox="0 0 640 220" role="img" aria-label="Right triangle: object height is the upright side, shadow length is the ground, sun angle at the shadow tip">
+<polygon points="120,180 120,50 470,180" fill="var(--soft)" stroke="var(--coral)" stroke-width="2" stroke-dasharray="6 6"/>
+<line x1="120" y1="180" x2="120" y2="50" stroke="var(--fg)" stroke-width="8"/><line x1="120" y1="184" x2="470" y2="184" stroke="var(--blue)" stroke-width="8"/>
+<path d="M420 180 A50 50 0 0 1 423 163" fill="none" stroke="var(--fg)" stroke-width="2"/>
+<g font-size="17"><text x="46" y="120">height</text><text x="240" y="213">shadow length</text><text x="318" y="172">sun height</text><text x="300" y="92">sunlight</text></g></svg></figure>
+<div class="eq">height = shadow length × tan(sun height)</div>
+<div class="calc"><label for="len">Shadow length: <span id="lv">2.4</span> m</label><input id="len" type="range" min="0.5" max="8" step="0.1" value="2.4"><label for="sun">Sun height: <span id="sv">35</span>°</label><input id="sun" type="range" min="8" max="80" step="1" value="35"><p>The object is about <output id="out" for="len sun">1.7 m</output> tall.</p></div>
+<p>If part of the shadow is covered, this is only a minimum, so the app shows "≥".</p>
+<h3>Distance from one camera</h3>
+<p>Each pixel is a ray of light. If you know the phone's height and how far down the ray points, you know where it meets flat ground.</p>
+<div class="eq">distance = phone height ÷ tan(angle below horizon)
+1.4 m ÷ tan(15°) = 5.2 m</div>
+<p>The code does the same in 3D. The lens's focal length gives each ray's direction. The motion sensors say which way is up. Points beyond 40 m are dropped because small angle errors become huge there.</p>
+<h3>Where the sun is</h3>
+<p>From the time and rough location, <code>Geo.sun</code> works out the sun's place in three moves:</p>
+<ol><li>Count days since 1 January 2000 to find where Earth is on its orbit.</li><li>Correct for the orbit being a slight oval and for Earth's 23.4° tilt.</li><li>Use the local time and latitude to get height and compass direction.</li></ol>
+<p>The code's own estimate is accuracy within about 0.1°. Under 8° the app won't give a height, because shadows are too stretched.</p>
+<h3>Speed of a shadow</h3>
+<p>Shadow edges jitter. So the app fits the best straight line through 1.5 seconds of positions. This is least squares:</p>
+<div class="eq">speed = Σ (t − mean t)(x − mean x) ÷ Σ (t − mean t)²</div>
+<p>Positions use compass directions, so turning the phone doesn't look like movement. Then:</p>
+<div class="eq">seconds to cross = (sideways distance − 1 m) ÷ sideways speed</div>
+<h3>How shadow finding is scored</h3>
+<p>Most pixels aren't shadow, so plain accuracy is misleading. Balanced error rate counts both sides equally. Lower is better.</p>
+<div class="eq">BER = 100 × [ 1 − ½ ( shadow found ÷ all shadow
+                     + ground found ÷ all ground ) ]</div>
+<h3>Fixing over-eager alerts</h3>
+<p>Training boosted rare hidden casters, so the model says "hidden" too easily. A raw score of 0.75 gave the best balance. The app stretches the scale so 0.75 shows as 50%.</p>
+
+<h2 id="data">The data</h2>
+<div class="tw"><table><tr><th>Dataset</th><th>What it added</th></tr>
+<tr><td>ViSha (120 videos)</td><td>Moving shadows. Every 4th frame.</td></tr><tr><td>CVSD (196 clips)</td><td>Complicated shadows. Every 8th frame.</td></tr><tr><td>SBU (about 4,000 photos)</td><td>Variety.</td></tr><tr><td>Cast &amp; Attached (1,166 training photos)</td><td>Which object casts which shadow.</td></tr><tr><td>COCO 2017</td><td>Object outlines for drawn shadows. The detector also learned from it.</td></tr><tr><td>DESOBAv2 (28,573 pairs)</td><td>24,320 usable object shadows for naming.</td></tr><tr><td>Argoverse 2</td><td>Driving test only.</td></tr><tr><td>VisDrone</td><td>Tried for drone views, then dropped.</td></tr></table></div>
+<p><strong>How one training example is made:</strong></p>
+<ol><li>Find a shadow and the object that owns it.</li><li>Name the object with the detector. In a hand check of DESOBAv2, names were right 91% of the time.</li><li>Paint the object out, filling the gap from nearby pixels (called inpainting).</li><li>Roughen the shadow outline to the 64 × 64 grid, because that's what the phone will see.</li><li>Save two copies: object visible and object hidden.</li></ol>
+<p><strong>Keeping the exam fair:</strong> whole photos or videos stay on one side. Eight near-copies were found with image fingerprints and removed. The final test sets were not used to pick between the two 1.6 training runs. One exception: which exact names to show was decided on the new test.</p>
+
+<h2 id="files">Every file</h2>
+<h3>The app</h3>
+<div class="tw"><table><tr><th>File</th><th>Job</th></tr>
+<tr><td><code>MainActivity.java</code></td><td>The screens: Live, Photo and Guide. Camera, sensors, running models, drawing results, streaming.</td></tr>
+<tr><td><code>ShadowLogic.java</code></td><td>Blobs, motion rule, hidden score, bad-light check, names to show.</td></tr>
+<tr><td><code>Geo.java</code></td><td>Sun position, pixels to metres, height.</td></tr>
+<tr><td><code>Tracker.java</code></td><td>Follows shadows and predicts crossing time.</td></tr>
+<tr><td><code>GroundMap.java</code></td><td>Draws the top-down map.</td></tr>
+<tr><td><code>AndroidManifest.xml</code></td><td>App name, version and permissions.</td></tr>
+<tr><td><code>shadow.onnx</code></td><td>Model 1, 12.3 MB.</td></tr><tr><td><code>shadow_int8.onnx</code></td><td>Smaller, rougher model 1, 3.6 MB.</td></tr><tr><td><code>caster.onnx</code></td><td>Model 2, 16.2 MB.</td></tr>
+<tr><td><code>icon.png</code>, <code>icon.py</code></td><td>The icon, and the code that draws it.</td></tr>
+<tr><td><code>LogicTest.java</code></td><td>Automatic checks. The build stops if they fail.</td></tr>
+<tr><td><code>Replay.java</code></td><td>Plays recorded driving footage through the app's own rules.</td></tr>
+<tr><td><code>build.ps1</code></td><td>Turns everything into an installable APK.</td></tr></table></div>
+<h3>Training</h3>
+<div class="tw"><table><tr><th>File</th><th>Job</th></tr>
+<tr><td><code>train.py</code></td><td>Trains model 1.</td></tr><tr><td><code>evaluate.py</code></td><td>Scores model 1.</td></tr>
+<tr><td><code>caster.py</code></td><td>Model 2's shape, drawn shadows, random changes and the 141-shadow test.</td></tr>
+<tr><td><code>pseudo.py</code></td><td>Labels 17,764 examples from the first datasets.</td></tr>
+<tr><td><code>desoba.py</code></td><td>Labels the DESOBAv2 shadows.</td></tr>
+<tr><td><code>exact.py</code></td><td>Trains, tests and exports today's model 2.</td></tr></table></div>
+<h3>Tests, robots and pages</h3>
+<div class="tw"><table><tr><th>File</th><th>Job</th></tr>
+<tr><td><code>av2_bench.py</code></td><td>The driving test.</td></tr><tr><td><code>why.py</code></td><td>Shows which step failed in that test.</td></tr><tr><td><code>quantize.py</code></td><td>Makes and compares the smaller model.</td></tr>
+<tr><td><code>caster_real_items.json</code>, <code>caster_real_labels.py</code></td><td>The 141-shadow exam.</td></tr><tr><td><code>caster_desoba_labels.json</code></td><td>The 730-shadow exam.</td></tr>
+<tr><td><code>shadow_bridge.py</code>, <code>test_bridge.py</code></td><td>Send results to ROS 2 robots, and test that.</td></tr>
+<tr><td><code>README.md</code>, <code>ros2/README.md</code></td><td>Instructions and results.</td></tr><tr><td><code>docs/*.jpg</code>, <code>logo.png</code></td><td>Screenshots and logo.</td></tr><tr><td><code>.gitignore</code></td><td>Keeps datasets, signing keys and build leftovers out of GitHub.</td></tr></table></div>
+<h3>Tech used</h3>
+<p>Java and the Android SDK for the app. ONNX Runtime 1.32 to run models. Python, PyTorch, timm, torchvision, OpenCV and NumPy for training. PowerShell for building. ROS 2 Jazzy for the robot link. Git and GitHub for history and releases.</p>
+
+<h2 id="build">From code to phone</h2>
+<ol><li>Run the logic tests.</li><li><code>aapt2</code> packs the icon and manifest.</li><li><code>javac</code> compiles the Java.</li><li><code>d8</code> converts it to Android's format.</li><li>Add the models and ONNX Runtime for two phone chip types.</li><li><code>zipalign</code> tidies the file. <code>apksigner</code> signs it.</li></ol>
+<p>The signing key proves an update comes from the same maker. If it's lost, installed copies can't be updated.</p>
+<p><strong>INT8</strong> stores numbers in 8 bits instead of 32. Model 1 shrank from 12.3 to 3.6 MB for a small loss. Model 2's earlier version fell from 65% to 43%, so it stays full size.</p>
+
+<h2 id="results">Results</h2>
+<p>Shadow finding on unseen tests (BER, lower is better): SBU 4.40, ViSha 6.94, CVSD 18.07.</p>
+<p>Naming with the caster hidden:</p>
+<div class="tw"><table><tr><th>Exam</th><th>1.5</th><th>1.6</th></tr><tr><td>141 hand-labelled shadows</td><td>73%</td><td>82%</td></tr><tr><td>730 new shadows, caster painted out along its outline</td><td>68%</td><td>88%</td></tr><tr><td>Same 730, a plain box painted out</td><td>57%</td><td>79%</td></tr></table></div>
+<p>The box row is the fairest. Painting along an outline leaves a faint blur shaped like the object, which is a clue. Photos you take yourself may score lower, because the 730 come from the same collection as some training photos.</p>
+
+<h2 id="failed">What failed, and what it taught</h2>
+<div class="tw"><table><tr><th>Tried</th><th>Result</th><th>Lesson</th></tr>
+<tr><td>Training on drawn shadows only</td><td>30%</td><td>Real examples matter most.</td></tr>
+<tr><td>Video frames split at random</td><td>Practice score too good</td><td>Split by whole video.</td></tr>
+<tr><td>Driving warnings</td><td>0 of 68</td><td>People were typically 23 m away, only a few squares. A moving camera also breaks frame subtraction.</td></tr>
+<tr><td>Alert by tracking</td><td>21 of 21 false</td><td>Flickering outlines look like movement.</td></tr>
+<tr><td>Drone views</td><td>Dropped</td><td>Trees and dark roofs look like shadows from above.</td></tr>
+<tr><td>Small model 2 (INT8)</td><td>65% to 43%</td><td>Check size cuts on a real test.</td></tr>
+<tr><td>Poles and signs</td><td>0 of 4, and 2 of 26</td><td>Too few good examples.</td></tr>
+<tr><td>Showing more exact names</td><td>Under 75% in at least one test</td><td>Use the broad name when unsure.</td></tr></table></div>
+<p><strong>Still open in 1.6:</strong> it has never been tested on a real phone. Map distances haven't been checked with a tape measure. People fell from 71% to 62% on the small exam (24 cases), although they rose from 79% to 89% on the new one. About a third of hidden casters are still reported as in view.</p>
+
+<h2 id="try">Rebuild it yourself</h2>
+<p>You need Python, an NVIDIA card, JDK 17 and Android build tools 34. First download the datasets into <code>data/</code>.</p>
+<pre><code>pip install torch torchvision timm opencv-python onnx onnxruntime
+python train/train.py --epochs 25   # model 1, about 30 min
+python train/caster.py prep         # object outlines
+python train/pseudo.py              # about 80 min
+python train/desoba.py              # about 90 min
+python train/exact.py train         # model 2, about 25 min
+python train/exact.py test          # both exams
+powershell -ExecutionPolicy Bypass -File app/build.ps1</code></pre>
+<p><strong>The desk test.</strong> Put a low lamp to one side. Hide a toy behind an upright book so the phone sees only its shadow. Slide the toy slowly. The app should turn coral and say "Hidden mover". Now move the toy into view and the alert should stop.</p>
+<p><strong>If you read only three files,</strong> choose <code>ShadowLogic.java</code> for the rules, <code>Geo.java</code> for the maths and <code>exact.py</code> for the learning.</p>
+<p>Code and app: <a href="https://github.com/faizdevx/Shadow_Object_detection">github.com/faizdevx/Shadow_Object_detection</a></p>
+</main></div>
+<script>
+(function(){var l=document.getElementById('len'),s=document.getElementById('sun');function f(){document.getElementById('lv').textContent=(+l.value).toFixed(1);document.getElementById('sv').textContent=s.value;document.getElementById('out').textContent=(l.value*Math.tan(s.value*Math.PI/180)).toFixed(1)+' m'}l.oninput=s.oninput=f;f()})();
+</script>
+</body>
+</html>
