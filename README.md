@@ -40,7 +40,7 @@ nothing next to it moves**, which is the signature of someone out of sight.
 | Mode | What it does |
 |------|--------------|
 | **Live** | Back camera, real time. Shadows are tinted blue. When a shadow moves and no caster is in view, the pill turns coral and reads *"Hidden mover"*, with when it will cross your path if it is heading there. |
-| **Photo** | Upload an image. You get every shadow region, the chance that its caster is cut off or covered, and what the caster probably is (person, vehicle, bike/motorbike, animal, pole/sign, other object), from a second model that reads the shadow alone. |
+| **Photo** | Upload an image. You get every shadow region, the chance that its caster is cut off or covered, and what the caster probably is (person, vehicle, bike/motorbike, animal, pole/sign, other object; also car, bicycle or bird when it is sure), from a second model that reads the shadow alone. |
 | **Guide** | Opens on first launch: how to use the app and what the colours, map and messages mean. |
 
 ## Top-down view: where and how tall
@@ -131,12 +131,14 @@ cropped so that a shadow stays while its caster is cut away, and some get the ca
 elsewhere in the photo (the pedestrian-behind-a-car case). Those shadows are labelled "caster out of frame". A caster
 counts as visible when its part touching the shadow is visible, so a tree cut off at the top still owns its shadow.
 
-**Photo: what cast it.** A second small model of its own (EfficientNet-B0, 4 M params, `train/caster.py`) looks at a
+**Photo: what cast it.** A second small model of its own (EfficientNet-B0, 4 M params, `train/exact.py`) looks at a
 crop around one shadow plus its mask and names the caster. No dataset labels shadows by caster, so the labels are
 built: `train/pseudo.py` runs a COCO Mask R-CNN over the ~11k training photos on the PC (training time only, never
 shipped). Every shadow touching exactly one kind of detected object gets that class, and is stored twice: as
-photographed, and with the object painted out. That gives 17,764 real samples. A quarter of each batch is synthetic
-shadows cast from 100k COCO object outlines, the only source of pole/sign examples.
+photographed, and with the object painted out. That gives 17,764 real samples. `train/desoba.py` does the same for
+DESOBAv2, whose hand-sized object + shadow pairs need only a name: 24,320 shadows, names about 91 % right when checked by
+hand. 15 % of each batch is synthetic shadows cast from 100k COCO object outlines. The model has 13 exact names and sums
+them into the 6 broad ones.
 
 **Live: motion.** A visible walker changes pixels next to the shadow too, and camera shake changes everything. Only a
 shadow whose caster is out of view changes on its own. A parked car next to the shadow doesn't stop the alert: the car
@@ -165,11 +167,27 @@ covered the same way as in training. 324 of them have their caster cut off or co
 
 | Input | Right first guess | Right within two guesses |
 |---|---|---|
-| Caster still in the photo | 83 % (was 76 %) | 90 % (was 87 %) |
-| Caster painted out (the hidden case) | 73 % (was 65 %) | 89 % (was 84 %) |
+| Caster still in the photo | 87 % (1.5: 83 %) | 96 % (1.5: 90 %) |
+| Caster painted out (the hidden case) | 82 % (1.5: 73 %) | 93 % (1.5: 89 %) |
 
-Per class (caster painted out): vehicle 100 %, person 71 %, other object 69 %, animal 68 %, bike 40 % (5 samples), pole/sign
-0 % (4 samples). A synthetic-only version of this model scored 30 % on the same test.
+Per class (caster painted out): vehicle 97 %, animal 96 %, other object 83 %, bike 80 % (5 samples), person 62 % (was 71 %,
+24 samples), pole/sign 0 % (4 samples).
+
+A second test: 730 shadows from DESOBAv2 photos kept out of training, names checked by hand
+(`bench/caster_desoba_labels.json`). Only the first guess counts:
+
+| Input | 1.5 | 1.6 |
+|---|---|---|
+| Caster still in the photo | 77 % | 93 % |
+| Caster painted out along its outline | 68 % | 88 % |
+| A plain box around the caster painted out | 57 % | 79 % |
+
+The box row is the fairest: painting out along the outline leaves a faint blur shaped like the object. These photos
+come from the same collection as part of the training photos, so expect less on your own photos.
+
+Exact names are shown only for car (right 84-85 % of the times it is shown), bicycle (96-100 %) and bird (89-100 %, only
+9-12 cases); the limits were set on separate photos, but which names to keep was decided on this test. Truck / bus,
+motorbike, dog and ball were right less than 75 % of the time in at least one test, so they keep their broad name.
 
 ## Datasets
 
@@ -179,6 +197,7 @@ Per class (caster painted out): vehicle 100 %, person 71 %, other object 69 %, a
 | 2 | [CVSD](https://hizuka590.github.io/CVSD) (196 clips) | complex shadows, every 8th frame |
 | 3 | [Cast & Attached](https://shilin21.github.io/attached_detection/) (1,166 train images) | cast-vs-attached, caster object, caster out of frame |
 | 4 | [SBU](https://www3.cs.stonybrook.edu/~minhhoai/projects/shadow.html) (4k images) | generalisation |
+| – | [DESOBAv2](https://github.com/bcmi/Object-Shadow-Generation-Dataset-DESOBAv2) (28,573 object + shadow pairs) | what cast it |
 | – | [COCO 2017](https://cocodataset.org) annotations | object outlines for synthetic shadows; detector labels for real ones |
 
 Cast & Attached masks leave scene shadows unlabelled, so those images only train maps 1–3. The other datasets only
@@ -193,7 +212,8 @@ pip install torch timm opencv-python onnx
 python train/train.py --epochs 25          # ~30 min on an RTX 3050, writes app/assets/shadow.onnx
 python train/caster.py prep                # COCO outlines (needs data/coco/annotations)
 python train/pseudo.py                     # ~80 min: real shadows labelled by what touches them
-python train/caster.py train               # ~20 min, writes app/assets/caster.onnx
+python train/desoba.py                     # ~90 min: needs data/desobav2/DESOBAv2_512.zip
+python train/exact.py train                # ~25 min, writes app/assets/caster.onnx; "test" runs both tests
 # data on a HDD? set SHADOW_CACHE to a folder on an SSD first
 powershell -ExecutionPolicy Bypass -File app/build.ps1   # writes app/ShadowWatch.apk
 adb install -r app/ShadowWatch.apk
@@ -222,9 +242,9 @@ A desk lamp is not the sun, so ignore the map's heights in this test.
 - Distances and heights scale with the camera height: set it wrong by 20% and both are 20% off.
 - Photo mode still misses about a third of hidden casters. One example: a dress-stand shadow on a wall, cropped so
   only a few hooks of the stand remain, scores just below the cut-off.
-- The report screenshots above are from 1.3. With the 1.5 model the cropped umbrella is wrongly read as
-  "Vehicle" (54 %, "Other object" 30 %); 1.3 said "Other object". The girl's shadow still reads "Person" (80 %).
-- The caster-type guess is right about three times in four when the caster is hidden. Pole/sign is weak: it learned
-  only from synthetic poles. The training labels come from a detector, so its mistakes are in there too.
+- The report screenshots above are from 1.3. With the 1.6 model the cropped umbrella still reads wrong, "Vehicle" (39 %,
+  "Other object" 30 %), but below 50 % the app says it is not sure.
+- The caster-type guess is right about four times in five when the caster is hidden. Pole/sign almost never works. Most
+  training labels come from a detector, so its mistakes are in there too.
 - The motion check assumes the phone is roughly still. Hand-held use works because whole-frame motion suppresses alerts, but it also hides real ones.
 - The 64×64 output grid misses very small shadows (under ~0.3 % of the frame).

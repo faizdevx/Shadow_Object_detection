@@ -515,9 +515,9 @@ public class MainActivity extends Activity implements SensorEventListener {
             Integer[] order = new Integer[ShadowLogic.KINDS.length];
             for (int k = 0; k < order.length; k++) order[k] = k;
             Arrays.sort(order, (x, y) -> Float.compare(b.kind[y], b.kind[x]));
-            // below .5 the first guess was right only 38% of the time on held-out shadows, above it 73%
+            // below .5 the first guess was right under half the time on hand-checked shadows, above it 82-90%
             card.addView(text(b.kind[order[0]] < .5f ? "Not sure what casts it. It may be" : "Most likely cast by", 13, DIM));
-            for (int k : Arrays.copyOf(order, 4)) card.addView(bar(ShadowLogic.KINDS[k], b.kind[k], b.hidden > .5f ? CORAL : BLUE));
+            for (int k : Arrays.copyOf(order, 4)) card.addView(bar(ShadowLogic.name(b.kind, k), b.kind[k], b.hidden > .5f ? CORAL : BLUE));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(12);
             results.addView(card, lp);
         }
@@ -624,7 +624,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     // ---------- model ----------
     /**
      * Caster model on one shadow: a square crop around it (margin 25%, slid inside the photo) plus its mask,
-     * the same input train/caster.py crop() builds. Returns probabilities over ShadowLogic.KINDS.
+     * the same input train/caster.py crop() builds. Returns probabilities over ShadowLogic.KINDS, then over the exact names.
      */
     float[] caster(Bitmap img, ShadowLogic.Blob b) throws Exception {
         final int C = 112;
@@ -643,8 +643,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         fb.rewind();
         try (OnnxTensor t = OnnxTensor.createTensor(env, fb, new long[]{1, 4, C, C});
              OrtSession.Result r = casterModel.run(Collections.singletonMap("crop", t))) {
-            float[] out = new float[ShadowLogic.KINDS.length];
-            ((OnnxTensor) r.get(0)).getFloatBuffer().get(out);
+            FloatBuffer p = ((OnnxTensor) r.get(0)).getFloatBuffer();
+            float[] out = new float[p.remaining()]; p.get(out);
             return out;
         }
     }

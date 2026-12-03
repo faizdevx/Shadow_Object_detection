@@ -16,6 +16,19 @@ public final class ShadowLogic {
 
     /** Classes of the caster model (train/caster.py KINDS), same order. */
     public static final String[] KINDS = {"Person", "Vehicle", "Bike / motorbike", "Animal", "Pole / sign", "Other object"};
+    /**
+     * Exact names worth showing: {index in the model output, broad kind, name}. The output is KINDS, then train/exact.py EX.
+     * Only names right at least 84% of the time on hand-checked photos, above the limit in EXACT_MIN.
+     */
+    static final Object[][] EXACT = {{7, 1, "car"}, {10, 2, "bicycle"}, {12, 3, "bird"}};
+    static final float[] EXACT_MIN = {.5f, .6f, .7f};
+
+    /** Name for broad kind k, e.g. "Vehicle: car" when the model is sure enough of the exact one. */
+    static String name(float[] prob, int k) {
+        for (int i = 0; i < EXACT.length; i++)
+            if ((int) EXACT[i][1] == k && prob[(int) EXACT[i][0]] >= EXACT_MIN[i]) return KINDS[k] + ": " + EXACT[i][2];
+        return KINDS[k];
+    }
 
     public static final class Blob {
         public int id, area, minX, minY, maxX, maxY;

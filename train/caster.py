@@ -6,7 +6,7 @@ softness and darkness, laid on real ground/wall texture from the shadow datasets
 behind an occluder. The classifier sees only the shadow crop plus its mask, never the object.
 
 python train/caster.py prep     # COCO outlines -> data/coco/silhouettes.npz
-python train/caster.py train    # -> app/assets/caster.onnx
+Training is in train/exact.py.
 """
 import json, os, random, sys
 import cv2, numpy as np, timm, torch, torch.nn as nn, torch.nn.functional as F
@@ -218,12 +218,6 @@ def real_test(net, items, labels, base):
 
 if __name__ == '__main__':
     if sys.argv[1] == 'prep': prep(); sys.exit()
-    if sys.argv[1] == 'real':  # python train/caster.py real <items.json> <labels.py>
-        import importlib.util, glob
-        sp = importlib.util.spec_from_file_location('lab', sys.argv[3]); lab = importlib.util.module_from_spec(sp); sp.loader.exec_module(lab)
-        net = Net(False); net.load_state_dict(torch.load('train/caster.pt')); net = Flip(net).eval()
-        base = os.path.dirname(glob.glob('data/castattached/**/Three_test_data.csv', recursive=True)[0])
-        real_test(net, json.load(open(sys.argv[2])), lab.L, base); sys.exit()
     d = np.load(NPZ, allow_pickle=True); sils, cls, val = d['sils'], d['cls'], d['val']
     bgs = backgrounds(); random.seed(0); random.shuffle(bgs); nb = len(bgs) // 10
     split = lambda v: [[i for i in range(len(sils)) if cls[i] == k and val[i] == v] for k in range(len(KINDS))]
@@ -238,46 +232,3 @@ if __name__ == '__main__':
                 row.append(im)
             rows.append(np.hstack(row))
         cv2.imwrite(sys.argv[2], cv2.cvtColor(np.vstack(rows), cv2.COLOR_RGB2BGR)); sys.exit()
-    # Real shadows labelled by train/pseudo.py; a seventh of the photos (whole clips for video, so near-identical frames
-    # never land on both sides) is held out. Synthetic ones stay at 25% of draws: they are the only Pole / sign
-    # examples, and mixing all classes keeps "looks synthetic" from meaning "pole".
-    from train import pairs
-    ps = pairs('data'); r = np.load(REAL); rx, ry = r['x'], r['y']
-    video = lambda p: 'visha' in p or 'cvsd' in p
-    grp = np.array([os.path.dirname(ps[i][0]) if video(ps[i][0]) else str(i) for i in r['src']])
-    u = np.unique(grp); hold = np.isin(grp, np.random.RandomState(0).choice(u, len(u) // 7, replace=False))
-    hidden = np.arange(len(rx)) % 2 == 1  # pseudo.py stores as photographed, then painted out
-    sx, sy = [], []
-    for x, y in torch.utils.data.DataLoader(DS(sils, split(False), bgs, 9000), 50, num_workers=6):
-        sx.append(x.byte().permute(0, 2, 3, 1).numpy()); sy.append(y.numpy())
-    sx, sy = np.concatenate(sx), np.concatenate(sy)
-    cnt = np.bincount(ry[~hold], minlength=len(KINDS)).astype(float)
-    w = torch.from_numpy(np.concatenate([.75 / np.maximum(cnt[ry[~hold]], 1) / (cnt > 0).sum(), np.full(len(sy), .25 / len(sy))]))
-    tx = torch.from_numpy(np.concatenate([rx[~hold], sx])).cuda(); ty = torch.from_numpy(np.concatenate([ry[~hold], sy])).cuda()
-    keep = hold & hidden; vx, vy = torch.from_numpy(rx[keep]), ry[keep]
-    print('train', int((~hold).sum()), 'val', int(keep.sum()), 'per class', cnt.astype(int).tolist(), flush=True)
-    net = Net().cuda(); ema = timm.utils.ModelEmaV2(net, .998); ep = int(os.environ.get('EPOCHS', 16)); n = 40000 // 64
-    opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=.02)
-    sch = torch.optim.lr_scheduler.OneCycleLR(opt, 1e-3, total_steps=ep * n); scaler = torch.amp.GradScaler('cuda')
-    best = 0
-    for e in range(ep):
-        net.train(); idx = torch.multinomial(w, n * 64, True).cuda()
-        for i in range(n):
-            j = idx[i * 64:i * 64 + 64]
-            with torch.autocast('cuda', torch.float16): l = F.cross_entropy(net(aug(tx[j])), ty[j], label_smoothing=.1)
-            opt.zero_grad(); scaler.scale(l).backward(); scaler.step(opt); scaler.update(); sch.step(); ema.update(net)
-        m = Flip(ema.module).eval()
-        with torch.no_grad(): p = np.concatenate([m(b.cuda().permute(0, 3, 1, 2).float()).argmax(1).cpu().numpy() for b in vx.split(128)])
-        acc, bal = (p == vy).mean(), np.mean([(p[vy == k] == k).mean() for k in range(len(KINDS)) if (vy == k).any()])
-        print(f'epoch {e} loss {l.item():.3f} hidden val acc {acc:.3f} balanced {bal:.3f}', flush=True)
-        if acc + bal > best: best = acc + bal; torch.save(ema.module.state_dict(), 'train/caster.pt')
-    net.load_state_dict(torch.load('train/caster.pt')); net = Flip(net.cpu()).eval()
-    # input: 1x4x112x112 (RGB 0..255 + shadow mask 0/255), output: 1x6 probabilities
-    torch.onnx.export(nn.Sequential(net, nn.Softmax(1)), torch.zeros(1, 4, P, P), 'app/assets/caster.onnx',
-                      input_names=['crop'], output_names=['prob'], opset_version=17, dynamo=False)
-    print('-> app/assets/caster.onnx')
-    if len(sys.argv) > 3:  # hand-labelled real test: python train/caster.py train <items.json> <labels.py>
-        import importlib.util, glob
-        sp = importlib.util.spec_from_file_location('lab', sys.argv[3]); lab = importlib.util.module_from_spec(sp); sp.loader.exec_module(lab)
-        real_test(net, json.load(open(sys.argv[2])), lab.L, os.path.dirname(glob.glob('data/castattached/**/Three_test_data.csv', recursive=True)[0]))
-
