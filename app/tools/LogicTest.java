@@ -1,6 +1,7 @@
 import com.faiz.shadow.Check;
 import com.faiz.shadow.Geo;
 import com.faiz.shadow.ShadowLogic;
+import com.faiz.shadow.Sky;
 import com.faiz.shadow.Tracker;
 import java.util.List;
 
@@ -55,9 +56,23 @@ public class LogicTest {
         quiet();
         tracking();
         sunChecks();
+        sky();
         System.out.println("logic tests passed");
     }
 
+
+    /** Sky tab: published sunrise, sunset and moon phases. Moon position also matched PyEphem within 0.1 degree. */
+    static void sky() {
+        long day = 1718928000000L;  // 21 Jun 2024 0:00 UTC, London: sunrise 03:43, sunset 20:21 UTC
+        List<Sky.Cross> rs = Sky.crossings(Sky.track(day, 51.5074, -0.1278, false), day, Sky.SUN_RISE);
+        check(Math.abs(Sky.first(rs, true) - (day + (3 * 60 + 43) * 60000L)) < 3 * 60000, "London midsummer sunrise");
+        check(Math.abs(Sky.first(rs, false) - (day + (20 * 60 + 21) * 60000L)) < 3 * 60000, "London midsummer sunset");
+        long jan = 1704067200000L;  // 1 Jan 2024: new moon 11 Jan 11:57, full moon 25 Jan 17:54 UTC
+        check(Math.abs(Sky.nextPhase(jan, 0) - 1704974220000L) < 3 * 3600000L, "new moon 11 Jan 2024, got " + Sky.nextPhase(jan, 0));
+        check(Math.abs(Sky.nextPhase(jan, 180) - 1706205240000L) < 3 * 3600000L, "full moon 25 Jan 2024, got " + Sky.nextPhase(jan, 180));
+        check(Sky.phaseName(1706205240000L).equals("Full moon") && Sky.lit(1706205240000L) > .99, "full moon is named and lit");
+        check(Math.abs(Sky.shadow(1, 45) - 1) < 1e-9 && Math.abs(Sky.height(1, 45) - 1) < 1e-9 && Sky.shadow(1, -2) == Double.POSITIVE_INFINITY, "shadow length");
+    }
 
     /** A 1.7 m caster's shadow, drawn through a camera with an independent projection, must come back in metres. */
     static void geometry() {

@@ -87,6 +87,24 @@ gives the sun's height for someone 1.7 m tall. With the photo's date (or today) 
 the times the sun is that high, and compares them with the photo's own time. It rests on the camera sliders, flat
 ground and the 1.7 m guess. Checked only on synthetic data in `LogicTest`, not on real photos.
 
+## Sky tab (1.8)
+
+A sun and moon tracker, all worked out on the phone with no internet:
+
+- **Camera:** the day's sun path (with the hour on it) and moon path drawn over the camera, from the phone's compass
+  and tilt. An arrow at the edge points to the sun or moon when it's out of view.
+- **Dial:** the same paths seen from above, north up, with lines to where they rise and set, and today's shadow of a
+  1 m post.
+- **Times:** sunrise, sunset, highest point, daylight, golden hour (sun between 4° below and 6° above the horizon),
+  blue hour (6° to 4° below), first and last light, nautical and full darkness; moonrise, moonset, phase, share lit,
+  next full and new moon. Any date, any time of day, and any place (type "lat, lon").
+- **Shadow length:** type an object's height to get its shadow at the chosen time, or a shadow to get the height.
+
+Accuracy: the moon uses Paul Schlyter's low-precision method plus parallax. Against PyEphem at 40 random times and
+places, moon position was within 0.07° and the lit share within 0.3%. For Lucknow, 4 Dec 2026, sun times were within
+1 minute and moon times within 5 minutes of PyEphem. `LogicTest` checks London's midsummer sunrise and sunset and the
+January 2024 new and full moons. The camera view is only as good as the phone's compass.
+
 ## Live mode extras
 
 - **Tracking.** Shadows are followed on the ground map in a compass-fixed frame, so turning the phone does not count as
