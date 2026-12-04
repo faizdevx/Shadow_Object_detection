@@ -1,3 +1,4 @@
+import com.faiz.shadow.Check;
 import com.faiz.shadow.Geo;
 import com.faiz.shadow.ShadowLogic;
 import com.faiz.shadow.Tracker;
@@ -53,6 +54,7 @@ public class LogicTest {
         geometry();
         quiet();
         tracking();
+        sunChecks();
         System.out.println("logic tests passed");
     }
 
@@ -107,6 +109,31 @@ public class LogicTest {
         check("Too dark".equals(ShadowLogic.quiet(p, dark, Double.NaN)), "night frame");
         check("Glare on the ground".equals(ShadowLogic.quiet(p, glare, 40)), "glare");
         check("Light too soft for clear shadows".equals(ShadowLogic.quiet(p, soft, 40)), "cloudy: shadow barely darker");
+    }
+
+    /** Lines through one spot agree; a turned one is named. The time check finds the hour it was made from. */
+    static void sunChecks() {
+        double sx = 400, sy = -900;  // the sun's spot, above a 1000 x 750 photo
+        double[][] tips = {{100, 600}, {300, 700}, {650, 650}, {900, 500}, {500, 400}};
+        java.util.List<double[]> real = new java.util.ArrayList<>(), fake = new java.util.ArrayList<>();
+        for (int i = 0; i < tips.length; i++) {
+            double x = tips[i][0], y = tips[i][1], t = .3;  // object point a third of the way toward the sun
+            real.add(new double[]{x, y, x + t * (sx - x), y + t * (sy - y)});
+            double a = Math.atan2(sy - y, sx - x) + (i == 2 ? Math.toRadians(60) : 0), l = Math.hypot(sx - x, sy - y) * t;
+            fake.add(new double[]{x, y, x + l * Math.cos(a), y + l * Math.sin(a)});
+        }
+        check(Check.oneSun(real, 1000, 750).agree(), "lines through one spot agree");
+        check(Check.oneSun(fake, 1000, 750).odd == 2, "turned line is named, got " + Check.oneSun(fake, 1000, 750).odd);
+        check(Check.oneSun(fake.subList(0, 3), 1000, 750).odd == Check.DISAGREE, "three lines: disagree, nobody named");
+        check(Check.oneSun(real.subList(0, 2), 1000, 750).spot == null, "two lines are not enough to judge");
+
+        // Lucknow, 3 Dec: the sun at 10:30 IST, then back from that height to the time
+        long day = java.time.Instant.parse("2026-12-02T18:30:00Z").toEpochMilli(), at1030 = day + (10 * 60 + 30) * 60000L;
+        double el = Geo.sun(at1030, 26.85, 80.95)[0];
+        java.util.List<Long> ts = Check.times(day, 26.85, 80.95, el);
+        check(ts.size() == 2 && Math.abs(ts.get(0) - at1030) < 120000, "morning time found again: " + ts);
+        check(Check.times(day, 26.85, 80.95, 60).isEmpty(), "a December sun never reaches 60 degrees there");
+        check(Math.abs(Check.elevation(1.7, 1.7) - 45) < 1e-9, "shadow as long as the person: 45 degrees");
     }
 
     /** A hidden walker 10 m ahead crossing from the right at 1 m/s, seen at 10 Hz with 10 cm of jitter. */

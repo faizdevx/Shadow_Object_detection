@@ -67,6 +67,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     long photoTime; double photoLat, photoLon, photoHeading, photoF35;  // from the picked photo's EXIF
     final Tracker tracker = new Tracker();
     String photoQuiet;
+    Bitmap photoBase; final List<double[]> sunPairs = new ArrayList<>(); double[] tipTap; boolean marking; TextView checkSays;
     double msPerFrame;  // smoothed inference time, shown on the map so the phone can be timed
     DatagramSocket socket; InetAddress streamHost; int streamPort;  // optional JSON stream, off unless set
 
@@ -119,6 +120,11 @@ public class MainActivity extends Activity implements SensorEventListener {
         col.addView(verdict, vp);
         photo = new ImageView(this); photo.setAdjustViewBounds(true); photo.setClipToOutline(true); photo.setBackground(round(CARD, dp(20)));
         photo.setOnClickListener(v -> pick());
+        photo.setOnTouchListener((v, e) -> {  // while checking shadows, taps mark points instead of picking a photo
+            if (!marking) return false;
+            if (e.getAction() == android.view.MotionEvent.ACTION_UP) tap(e.getX(), e.getY());
+            return true;
+        });
         col.addView(photo, new LinearLayout.LayoutParams(-1, -2));
         results = new LinearLayout(this); results.setOrientation(LinearLayout.VERTICAL);
         col.addView(results, new LinearLayout.LayoutParams(-1, -2));
@@ -480,7 +486,10 @@ public class MainActivity extends Activity implements SensorEventListener {
                 Canvas c = new Canvas(shown);
                 c.drawBitmap(overlayBitmap(prob, blobs), null, new Rect(0, 0, shown.getWidth(), shown.getHeight()), new Paint(Paint.FILTER_BITMAP_FLAG));
                 labels(c, blobs, shown.getWidth(), shown.getHeight());
-                runOnUiThread(() -> { photo.setScaleType(ImageView.ScaleType.FIT_CENTER); photo.setMinimumHeight(0); photo.setImageBitmap(shown); report(prob, blobs); });
+                runOnUiThread(() -> {
+                    photoBase = shown; sunPairs.clear(); tipTap = null; marking = false;
+                    photo.setScaleType(ImageView.ScaleType.FIT_CENTER); photo.setMinimumHeight(0); photo.setImageBitmap(shown); report(prob, blobs);
+                });
             } catch (Exception e) { runOnUiThread(() -> pill("Could not read that image", CORAL)); }
         });
     }
@@ -498,6 +507,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         sum.addView(stat(String.valueOf(blobs.size()), blobs.size() == 1 ? "shadow region" : "shadow regions"), new LinearLayout.LayoutParams(0, -2, 1));
         results.addView(sum);
         addPhotoMap(blobs);
+        addSunCheck();
 
         for (int i = 0; i < Math.min(4, blobs.size()); i++) {
             ShadowLogic.Blob b = blobs.get(i);
@@ -561,17 +571,118 @@ public class MainActivity extends Activity implements SensorEventListener {
         TextView from = text(source, 12, DIM); from.setPadding(0, dp(2), 0, dp(8)); card.addView(from);
         GroundMap map = new GroundMap(this);
         card.addView(map, new LinearLayout.LayoutParams(-1, dp(260)));
-        Runnable draw = () -> map.show(marks(blobs, fx, fy, Geo.upFromTilt(value[1]), value[0] / 10.0, value[3], value[2]),
-                "cam " + value[0] / 10.0 + " m \u00b7 sun " + value[2] + "\u00b0", fx);
+        TextView when = text("", 13, TEXT); when.setPadding(0, dp(12), 0, 0);
+        double placeLat = lat, placeLon = lon;
+        Runnable draw = () -> {
+            map.show(marks(blobs, fx, fy, Geo.upFromTilt(value[1]), value[0] / 10.0, value[3], value[2]),
+                    "cam " + value[0] / 10.0 + " m \u00b7 sun " + value[2] + "\u00b0", fx);
+            when.setText(timeFromShadows(blobs, fx, fy, Geo.upFromTilt(value[1]), value[0] / 10.0, placeLat, placeLon));
+        };
         slider(card, "Camera height", " m", value, 0, 3, 30, 10, draw);
         slider(card, "Camera tilted down", "\u00b0", value, 1, 0, 70, 1, draw);
         slider(card, "Sun height", "\u00b0", value, 2, 8, 85, 1, draw);
         slider(card, "Shadows point (0 = away, 90 = right)", "\u00b0", value, 3, -180, 180, 1, draw);
         TextView how = text("Needs flat ground and sunlight. \u2265 means the shadow is cut off or covered: the caster is at least that tall and stands at the ring or beyond it, toward the sun.", 12, DIM);
         how.setPadding(0, dp(8), 0, 0); card.addView(how);
+        card.addView(when);
         draw.run();
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(12);
         results.addView(card, lp);
+    }
+
+    /**
+     * When could it be? A person's shadow (caster model says Person) of known length on the ground gives the sun's
+     * height for a 1.7 m person; the sun's height gives the times of day. Uses the camera height and tilt sliders.
+     */
+    String timeFromShadows(List<ShadowLogic.Blob> blobs, double fx, double fy, double[] up, double camH, double lat, double lon) {
+        int who = -1; Geo.Spot spot = null;
+        for (int i = 0; i < Math.min(4, blobs.size()) && who < 0; i++) {
+            ShadowLogic.Blob b = blobs.get(i);
+            if (b.kind == null || b.kind[0] < .5f || b.cast < .4f) continue;
+            Geo.Spot s = Geo.locate(b.cells, N, fx, fy, up, camH, Double.NaN, 0);
+            if (s != null && !s.clipped) { who = i; spot = s; }
+        }
+        String head = "Time from shadows\n";
+        if (who < 0) return head + "Needs a person's shadow that is fully in the photo.";
+        double len = Check.length(spot), el = Check.elevation(Check.PERSON_M, len);
+        String out = String.format(Locale.US, "%sShadow %c looks like a person's. It is about %.1f m long, so for someone 1.7 m tall the sun is about %.0f\u00b0 high.",
+                head, (char) ('A' + who), len, el);
+        if (Double.isNaN(lat)) return out + " Turn on location to turn that into a time.";
+        long day = photoTime > 0 ? photoTime : System.currentTimeMillis();
+        java.util.Calendar cal = java.util.Calendar.getInstance(); cal.setTimeInMillis(day);
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 0); cal.set(java.util.Calendar.MINUTE, 0); cal.set(java.util.Calendar.SECOND, 0); cal.set(java.util.Calendar.MILLISECOND, 0);
+        SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.US), dm = new SimpleDateFormat("d MMM", Locale.US);
+        List<Long> ts = Check.times(cal.getTimeInMillis(), lat, lon, el);
+        out += "\nOn " + dm.format(day) + (photoTime > 0 ? " (the photo's date)" : " (today)") + (Double.isNaN(photoLat) ? " where you are" : " where it was taken");
+        if (ts.isEmpty()) out += ", the sun never gets that high.";
+        else { out += ", it is that high at "; for (int i = 0; i < ts.size(); i++) out += (i > 0 ? " and " : "") + hm.format(ts.get(i)); out += " (phone's time zone)."; }
+        if (photoTime > 0) {
+            double said = Geo.sun(photoTime, lat, lon)[0];
+            out += String.format(Locale.US, "\nThe photo says %s, when the sun was %.0f\u00b0 high. %s", hm.format(photoTime), said,
+                    Math.abs(said - el) <= 10 ? "That fits." : "That is " + Math.round(Math.abs(said - el)) + "\u00b0 off: the time, the place, the camera sliders or the 1.7 m guess is wrong.");
+        }
+        return out + "\nRough: it rests on the camera sliders, flat ground and the 1.7 m guess, and has not been checked on real photos.";
+    }
+
+    // ---------- one sun: tap a shadow tip, then the object point that casts it ----------
+    void addSunCheck() {
+        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(round(CARD, dp(18))); card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.addView(text("Were these shadows made by one sun?", 16, TEXT));
+        TextView how = text("Tap the tip of a shadow on the photo, then the point of the object that casts that tip. "
+                + "Do it for 3 or more shadows. With one sun, all the lines meet at one spot. Edited or generated photos often break this.", 13, DIM);
+        how.setPadding(0, dp(6), 0, dp(10)); card.addView(how);
+        checkSays = text("", 14, TEXT); card.addView(checkSays);
+        LinearLayout row = new LinearLayout(this); row.setPadding(0, dp(12), 0, 0);
+        TextView go = text("", 14, BG), undo = text("Undo", 14, TEXT);
+        for (TextView t : new TextView[]{go, undo}) { t.setGravity(Gravity.CENTER); t.setPadding(dp(18), dp(10), dp(18), dp(10)); }
+        go.setBackground(round(TEXT, dp(20))); undo.setBackground(round(0xFF24272E, dp(20)));
+        Runnable label = () -> go.setText(marking ? "Done" : sunPairs.isEmpty() ? "Start marking" : "Mark more");
+        go.setOnClickListener(v -> { marking = !marking; tipTap = null; label.run(); drawPairs(); });
+        undo.setOnClickListener(v -> { if (tipTap != null) tipTap = null; else if (!sunPairs.isEmpty()) sunPairs.remove(sunPairs.size() - 1); drawPairs(); });
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2); gap.leftMargin = dp(10);
+        row.addView(go); row.addView(undo, gap); card.addView(row);
+        label.run(); drawPairs();
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(12);
+        results.addView(card, lp);
+    }
+
+    void tap(float vx, float vy) {
+        float[] p = {vx, vy}; Matrix inv = new Matrix();
+        photo.getImageMatrix().invert(inv); inv.mapPoints(p);
+        if (p[0] < 0 || p[1] < 0 || p[0] >= photoBase.getWidth() || p[1] >= photoBase.getHeight()) return;
+        if (tipTap == null) tipTap = new double[]{p[0], p[1]};
+        else { sunPairs.add(new double[]{tipTap[0], tipTap[1], p[0], p[1]}); tipTap = null; }
+        drawPairs();
+    }
+
+    /** The photo with each tapped line drawn across it (coral: the odd one), and what the check says. */
+    void drawPairs() {
+        if (photoBase == null || checkSays == null) return;
+        Check.Result r = Check.oneSun(sunPairs, photoBase.getWidth(), photoBase.getHeight());
+        Bitmap b = photoBase.copy(Bitmap.Config.ARGB_8888, true); Canvas c = new Canvas(b);
+        float w = b.getWidth(), h = b.getHeight(), k = Math.max(w, h);
+        Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        line.setStrokeWidth(k / 300f); line.setPathEffect(new DashPathEffect(new float[]{k / 80f, k / 120f}, 0));
+        for (int i = 0; i < sunPairs.size(); i++) {
+            double[] p = sunPairs.get(i); double dx = p[2] - p[0], dy = p[3] - p[1], l = Math.hypot(dx, dy);
+            int col = i == r.odd ? CORAL : TEXT; line.setColor(col); dot.setColor(col);
+            if (l > 0) c.drawLine((float) (p[0] - dx / l * 3 * k), (float) (p[1] - dy / l * 3 * k), (float) (p[0] + dx / l * 3 * k), (float) (p[1] + dy / l * 3 * k), line);
+            c.drawCircle((float) p[0], (float) p[1], k / 90f, dot); c.drawCircle((float) p[2], (float) p[3], k / 140f, dot);
+        }
+        if (tipTap != null) { dot.setColor(OK); c.drawCircle((float) tipTap[0], (float) tipTap[1], k / 90f, dot); }
+        if (r.spot != null && Math.abs(r.spot[2]) > 1e-9) {  // the shared spot, if it falls on the photo
+            float sx = (float) (r.spot[0] / r.spot[2] * k / 2 + w / 2), sy = (float) (r.spot[1] / r.spot[2] * k / 2 + h / 2);
+            if (sx > 0 && sy > 0 && sx < w && sy < h) { dot.setColor(r.agree() ? OK : CORAL); c.drawCircle(sx, sy, k / 60f, dot); }
+        }
+        photo.setImageBitmap(b);
+        int n = sunPairs.size();
+        String next = !marking ? "" : tipTap == null ? "\nNow tap the tip of a shadow." : "\nNow tap the point of the object that casts that tip.";
+        if (n < 3) checkSays.setText((n == 0 ? "No shadows marked." : n + (n == 1 ? " shadow" : " shadows") + " marked. Needs at least 3.") + next);
+        else if (r.agree()) { checkSays.setTextColor(OK); checkSays.setText("The " + n + " lines meet at one spot: these shadows fit one sun. That does not prove the photo is real." + next); return; }
+        else checkSays.setText((r.odd >= 0 ? "Line " + (r.odd + 1) + " (coral) misses where the others meet. Its shadow does not fit the same sun: it may be edited, or tapped at the wrong spot."
+                : "The lines do not meet at one spot. One sun can't make these shadows, unless a tap is off or the ground isn't flat. Mark a 4th shadow to find the odd one.") + next);
+        checkSays.setTextColor(n < 3 ? TEXT : CORAL);
     }
 
     void slider(LinearLayout into, String name, String unit, int[] value, int i, int min, int max, int divide, Runnable changed) {

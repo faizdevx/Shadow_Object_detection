@@ -15,7 +15,7 @@ if (-not (Test-Path "$ort\classes.jar")) {
 Remove-Item -Recurse -Force build -ErrorAction SilentlyContinue
 New-Item -ItemType Directory build\sim, build\res, build\classes, build\dex, build\native\lib | Out-Null
 
-& javac -d build\sim src\com\faiz\shadow\ShadowLogic.java src\com\faiz\shadow\Geo.java src\com\faiz\shadow\Tracker.java tools\LogicTest.java; & java -ea -cp build\sim LogicTest; if ($LASTEXITCODE) { throw 'logic tests failed' }
+& javac -d build\sim src\com\faiz\shadow\ShadowLogic.java src\com\faiz\shadow\Geo.java src\com\faiz\shadow\Tracker.java src\com\faiz\shadow\Check.java tools\LogicTest.java; & java -ea -cp build\sim LogicTest; if ($LASTEXITCODE) { throw 'logic tests failed' }
 
 & "$bt\aapt2.exe" compile --dir res -o build\res\res.zip; if ($LASTEXITCODE) { throw 'aapt2 compile' }
 & "$bt\aapt2.exe" link -o build\unsigned.apk -I $jar --manifest AndroidManifest.xml -A assets build\res\res.zip --java build\gen; if ($LASTEXITCODE) { throw 'aapt2 link' }

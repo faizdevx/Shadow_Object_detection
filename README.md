@@ -66,6 +66,27 @@ The location permission is optional and only used to compute the sun's position,
 How well it measures: on synthetic data in `LogicTest`, a 1.7 m caster comes back within 0.3 m and its foot within
 0.35 m. **It has not been checked against measured objects in the real world.**
 
+## Photo checks (1.7)
+
+**Were these shadows made by one sun?** Tap a shadow's tip, then the point of the object that casts it, for 3 or more
+shadows. With one sun, every such line passes through the sun's spot in the picture (Kee, O'Brien and Farid, 2013).
+The app finds the spot that fits best and tests each line's miss against tap error (chi-squared, 99%, tap error
+assumed 2% of the photo's long side). With 4 or more lines it names the one whose removal lets the rest meet.
+
+- Simulated scenes (`java CheckBench`, 3,000 per row, taps off by 10 px in a 1000 px photo): real photos flagged 0.8%,
+  photos with one shadow turned 30-120° flagged 16.6%. So it catches few edits; when it flags, take it seriously.
+- 69 real DESOBA photos with 4-6 shadows, points picked automatically (farthest shadow pixel, top of object): 20%
+  flagged. Those points are rougher than careful taps, so this is a worst case. **No careful taps on real photos yet.**
+- A fit proves nothing: a careful edit, or two shadows from the same edit, still fits.
+- Tried first and dropped: doing it automatically from the 64 x 64 shadow map. On 600 DESOBA photos with one shadow
+  turned 15°, real photos were flagged 35% of the time and edited ones 39%: no better than chance. Even with the true
+  object outlines it was 19% against 62%.
+
+**Time from shadows.** If a shadow looks like a person's (≥ 50%) and is fully in the photo, its length on the ground
+gives the sun's height for someone 1.7 m tall. With the photo's date (or today) and place (or yours), the app lists
+the times the sun is that high, and compares them with the photo's own time. It rests on the camera sliders, flat
+ground and the 1.7 m guess. Checked only on synthetic data in `LogicTest`, not on real photos.
+
 ## Live mode extras
 
 - **Tracking.** Shadows are followed on the ground map in a compass-fixed frame, so turning the phone does not count as
@@ -219,6 +240,7 @@ powershell -ExecutionPolicy Bypass -File app/build.ps1   # writes app/ShadowWatc
 adb install -r app/ShadowWatch.apk
 python bench/quantize.py                   # INT8 shadow model and comparison
 python bench/av2_bench.py meta             # then: events, frames (~3 GB), run, score
+javac -cp app/build/sim -d app/build/sim app/tools/CheckBench.java; java -cp app/build/sim CheckBench   # one-sun check, simulated
 ```
 
 `build.ps1` needs no Gradle, only Android SDK build-tools 34, platform 34 and JDK 17. It downloads the ONNX

@@ -129,6 +129,10 @@ nav{font-size:.92rem}nav b{font-family:var(--head)}nav ol{list-style:none;paddin
 <div class="shots" style="margin-top:1.6rem"><img src="live.jpg" alt="Live mode with shadows tinted blue and a small ground map"><img src="photo_caster_hidden.jpg" alt="Umbrella shadow with the umbrella cropped out, marked as hidden"><img src="topdown.jpg" alt="Top-down map of a shadow with a dashed ring for the hidden caster"></div>
 <p><small>Live mode, a hidden caster, and the ground map. These screens are from earlier versions.</small></p>
 
+<div class="step"><div class="when">4 Dec<span class="ver">1.7</span></div><div><h3>Two photo checks: one sun, and the time</h3>
+<p><strong>One sun.</strong> The line from a shadow's tip through the point that casts it passes through the sun's spot in the picture. In a real photo all those lines meet at one spot, so a pasted-in or AI-made shadow can give itself away. The person taps the points; the app finds the best spot and tests each line against tap error.</p>
+<p><strong>What went wrong.</strong> First it was done automatically from the shadow map. Real and edited photos were flagged about equally often (35% and 39%), so that was dropped. A simulation then set how much tap error to allow. Allowing 1% caught 41% of edits in simulation but wrongly flagged 45% of 69 real photos (with rough automatic points), so it was loosened to 2%: under 1% false alarms in simulation, but only about 17% of edits caught.</p>
+<p><strong>Time from shadows.</strong> A person's shadow length gives the sun's height; the sun's height gives the times of day it is reached. The app compares them with the time the photo says it was taken. Rough, and not yet checked on real photos.</p></div></div>
 <h2 id="flow">What happens to one frame</h2>
 <pre><code>camera picture
   → shrink to 256 × 256
@@ -262,6 +266,7 @@ chance(Vehicle) = chance(Car) + chance(Truck / bus)</div>
 <tr><td>Drone views</td><td>Dropped</td><td>Trees and dark roofs look like shadows from above.</td></tr>
 <tr><td>Small model 2 (INT8)</td><td>65% to 43%</td><td>Check size cuts on a real test.</td></tr>
 <tr><td>Poles and signs</td><td>0 of 4, and 2 of 26</td><td>Too few good examples.</td></tr>
+<tr><td>One-sun check done automatically</td><td>35% real vs 39% edited flagged</td><td>The 64 x 64 map is too rough: let a person tap.</td></tr>
 <tr><td>Showing more exact names</td><td>Under 75% in at least one test</td><td>Use the broad name when unsure.</td></tr></table></div>
 <p><strong>Still open in 1.6:</strong> it has never been tested on a real phone. Map distances haven't been checked with a tape measure. People fell from 71% to 62% on the small exam (24 cases), although they rose from 79% to 89% on the new one. About a third of hidden casters are still reported as in view.</p>
 
